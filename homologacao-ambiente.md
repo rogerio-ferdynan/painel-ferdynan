@@ -68,7 +68,7 @@ PR nº 2, HEAD `1be4055` (clone de leitura em `~/workspace/omni-legacy/painel-cl
 | `0002_catalog.sql` | `panel_catalog_snapshots`, `panel_catalog_active`, `panel_catalog_nodes`, `panel_catalog_links` |
 | `0003_daily.sql` | `panel_daily_snapshots` |
 
-Total: 10 tabelas `panel_*` (confirmado por `scripts/test-d1-recovery.mjs`,
+Total: 11 tabelas `panel_*` (confirmado por `scripts/test-d1-recovery.mjs`,
 que já usa Wrangler local com `--local` e dados fictícios).
 `/api/daily` (núcleo 08, `worker/daily.mjs`) lê/escreve `panel_daily_snapshots`
 (id `latest`); `scripts/sync-daily.mjs` envia o instantâneo com o cookie de
@@ -253,7 +253,7 @@ fazer deploy. O patch faz 4 mudanças:
    `wrangler d1 migrations apply painel-ferdynan-staging-db --config wrangler.staging.jsonc`
    (ou `d1 execute --file drizzle/0000_panel_cloud.sql` … `0003_daily.sql`).
    Conferir: `wrangler d1 execute painel-ferdynan-staging-db --config wrangler.staging.jsonc --command "SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'panel_%' ORDER BY name;"`
-   — devem aparecer as 10 tabelas.
+   — devem aparecer as 11 tabelas.
 6. **Definir os segredos no Worker de staging:**
    `wrangler secret put PANEL_PASSWORD_SALT --config wrangler.staging.jsonc`
    e `wrangler secret put PANEL_PASSWORD_HASH --config wrangler.staging.jsonc`,
