@@ -4,8 +4,9 @@
 # Pré-requisitos: Node.js 24+, wrangler instalado e logado
 # (wrangler login), branch omni/governance-foundation com staging.patch
 # aplicado. Os arquivos de homologação ficam em homologacao/ na branch;
-# o passo 0 abaixo os copia para a raiz (wrangler.staging.jsonc e
-# scripts/), porque o wrangler e os scripts esperam os caminhos da raiz.
+# o passo 0 abaixo copia wrangler.staging.jsonc para a raiz, porque o
+# wrangler espera o config na raiz. Os scripts rodam de homologacao/scripts/
+# (o seed importa web/daily-model.mjs da raiz: ../../web/daily-model.mjs).
 # Nenhum segredo é escrito em arquivo: senhas/hashes são colados na hora.
 set -euo pipefail
 
@@ -16,19 +17,16 @@ pause() { read -r -p "$1 [Enter para continuar, Ctrl+C para parar] " _; }
 
 echo "== OMNI LEGACY — setup do ambiente de homologação =="
 echo "Nada aqui toca produção. O D1 e o Worker criados têm '-staging' no nome."
-echo "--- 0) Copiar os artefatos de homologacao/ para a raiz ---"
-mkdir -p scripts
+echo "--- 0) Copiar wrangler.staging.jsonc de homologacao/ para a raiz ---"
 cp homologacao/wrangler.staging.jsonc ./wrangler.staging.jsonc
-cp homologacao/scripts/gen-staging-password.mjs homologacao/scripts/seed-staging.mjs ./scripts/
-cp homologacao/scripts/setup-staging.sh ./scripts/setup-staging.sh 2>/dev/null || true
-pause "Confira que wrangler.staging.jsonc e scripts/ estão na raiz do repo"
+pause "Confira que wrangler.staging.jsonc está na raiz do repo"
 
 echo "--- 2) Criar o D1 de staging ---"
 wrangler d1 create "$DB"
 pause "Copie o database_id acima para wrangler.staging.jsonc (no lugar de COLOCAR_DATABASE_ID_AQUI) e confirme"
 
 echo "--- 3) Gerar a senha de staging (nova, diferente da de produção) ---"
-node scripts/gen-staging-password.mjs
+node homologacao/scripts/gen-staging-password.mjs
 pause "Guarde a senha no gerenciador de senhas e anote salt e hash impressos"
 
 echo "--- 4) Build do Worker e deploy de staging ---"
@@ -50,7 +48,7 @@ echo "Cole o hash gerado no passo 3:"
 wrangler secret put PANEL_PASSWORD_HASH --config "$CONFIG"
 
 echo "--- 7) Seed fictício ---"
-node scripts/seed-staging.mjs > seed-staging.sql
+node homologacao/scripts/seed-staging.mjs > seed-staging.sql
 wrangler d1 execute "$DB" --config "$CONFIG" --file seed-staging.sql
 wrangler d1 execute "$DB" --config "$CONFIG" \
   --command "SELECT id, substr(payload, 1, 60) FROM panel_state;"
