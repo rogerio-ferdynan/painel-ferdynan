@@ -1,0 +1,556 @@
+OMNI LEGACY — patch de homologação (branch omni/governance-foundation, PR nº 2)
+================================================================================
+Aplicar na raiz do repo:  git apply --ignore-whitespace staging.patch   (depois revisar com git diff)
+(O --ignore-whitespace é necessário porque o arquivo do patch é LF e o
+worker/index.mjs do repo é CRLF; o conteúdo aplicado preserva o CRLF.)
+Versão 3, 10/12/2026 (v3): revisão corretiva de isolamento do staging.
+A v2 mantinha a origem de produção válida mesmo em staging e não bloqueava
+o Google Agenda; a v3 corrige isso, endurece a allowlist de STAGING_WORKER_URL,
+acrescenta testes de isolamento e do instalador. A v3 SUBSTITUI a v2.
+STATUS 10/12/2026: APLICADO ao código da branch (a partir do head 52f97b3).
+Este arquivo fica como registro auditado — NÃO aplicar de novo. Conferir a
+incorporação com: git apply --check --reverse --ignore-whitespace
+homologacao/staging.patch (o job staging-patch-validation faz isso a cada run).
+Validada em checkout limpo:
+git apply --check --ignore-whitespace OK + suíte completa (build-cloud,
+test-cloud, test-agenda, test-catalog, test-tour, test-daily, test-crm,
+test-calendar, test-staging-isolation, test-setup-staging, test-d1-recovery,
+build-netlify, test-netlify-routing). Diff mínimo: o worker/index.mjs mantém CRLF.
+Após aplicar, rodar: node scripts/build-cloud.mjs && node scripts/test-cloud.mjs
+&& node scripts/test-staging-isolation.mjs && node scripts/test-setup-staging.mjs
+&& node scripts/test-netlify-routing.mjs && node scripts/build-netlify.mjs
+
+Resumo das mudanças:
+ 1. scripts/build-netlify.mjs — prévia aponta para o Worker de staging SOMENTE
+    quando STAGING_WORKER_URL casa exatamente com
+    https://painel-ferdynan-staging.<subdomínio>.workers.dev (um rótulo, sem
+    caminho/porta/http); qualquer outro valor — inclusive a URL de produção —
+    mantém o bloqueio 503. Produção: zero mudança.
+ 2. worker/index.mjs — sameOrigin separada por ambiente: em staging
+    (ALLOW_NETLIFY_PREVIEWS=true ou STAGING_ORIGINS definido), as origens de
+    produção NUNCA são aceitas (mesmo listadas em STAGING_ORIGINS); só valem
+    a própria origem do Worker e deploy-preview-<n>--painel-ferdynan.netlify.app
+    (+ entradas de STAGING_ORIGINS exceto produção). Em produção, idêntico a hoje.
+    Todas as rotas /api/calendar/* retornam 503 explícito em staging, antes de
+    qualquer auth/OAuth/redirect — o callback OAuth (fixado no domínio de
+    produção em calendar.mjs) nunca é alcançado a partir do staging.
+ 3. scripts/preview.mjs — inclui drizzle/0003_daily.sql (a prévia local
+    não tinha panel_daily_snapshots; /api/daily falhava nela).
+ 4. scripts/test-netlify-routing.mjs — casos de staging + trava anti-produção
+    + allowlist estrita (produção, outro host, http, caminho, prefixo, porta).
+ 5. scripts/test-staging-isolation.mjs (NOVO) — staging rejeita as duas origens
+    de produção (mesmo listadas em STAGING_ORIGINS), aceita deploy-preview e a
+    própria origem; /api/calendar/* é 503 em staging (status, callback, events,
+    connect) e produção preserva calendário (401 sem auth, 200 com auth).
+ 6. scripts/test-setup-staging.mjs (NOVO) — o instalador reutiliza o D1 de
+    staging se já existir (sem d1 create), cria só se não existir, aborta com
+    conta errada ou patch não aplicado, tudo antes de qualquer escrita.
+
+diff --git a/scripts/build-netlify.mjs b/scripts/build-netlify.mjs
+index d65f833..4a501f7 100644
+--- a/scripts/build-netlify.mjs
++++ b/scripts/build-netlify.mjs
+@@ -2,13 +2,31 @@ import {mkdirSync,writeFileSync,copyFileSync,rmSync} from 'node:fs';
+ import {loginPage} from '../worker/index.mjs';
+ const context=process.env.CONTEXT;
+ const production=context==='production';
++const PROD_WORKER_URL='https://painel-ferdynan-omni-231026.goldenwhale131.chatgpt.site';
++// Staging is opt-in and fail-closed: only a deploy/branch preview whose
++// STAGING_WORKER_URL env var (Netlify, scope "Deploy Previews") points at
++// the dedicated staging Worker gets proxied. The value must match exactly
++// https://painel-ferdynan-staging.<subdomínio>.workers.dev — one single
++// label between "painel-ferdynan-staging." and ".workers.dev", with no
++// path, query, port or extra subdomain. Any other value keeps the block.
++const stagingUrl=(process.env.STAGING_WORKER_URL||'').trim().replace(/\/$/,'');
++const STAGING_WORKER_URL_PATTERN=/^https:\/\/painel-ferdynan-staging\.[A-Za-z0-9-]+\.workers\.dev$/;
++const staging=(context==='deploy-preview'||context==='branch-deploy')&&STAGING_WORKER_URL_PATTERN.test(stagingUrl);
+ mkdirSync('netlify-public',{recursive:true});
+ rmSync('netlify-public/_redirects',{force:true});
+ if(production){
+  writeFileSync('netlify-public/index.html',loginPage());
+- writeFileSync('netlify-public/_redirects','/aline /aline/index.html 200!\n/aline/ /aline/index.html 200!\n/Aline /aline 301!\n/Aline/ /aline 301!\n/* https://painel-ferdynan-omni-231026.goldenwhale131.chatgpt.site/:splat 200!\n');
++ writeFileSync('netlify-public/_redirects','/aline /aline/index.html 200!\n/aline/ /aline/index.html 200!\n/Aline /aline 301!\n/Aline/ /aline 301!\n/* '+PROD_WORKER_URL+'/:splat 200!\n');
+  mkdirSync('netlify-public/aline',{recursive:true});
+  for(const file of ['index.html','preview.svg','aline-compartilhar.jpg'])copyFileSync('Aline/'+file,'netlify-public/aline/'+file);
++}else if(staging){
++ // Homologação: mesmas rotas da produção, mas para o Worker de staging.
++ // A prévia continua com no-store e noindex; nada de produção é servido.
++ writeFileSync('netlify-public/index.html',loginPage());
++ writeFileSync('netlify-public/_redirects','/aline /aline/index.html 200!\n/aline/ /aline/index.html 200!\n/Aline /aline 301!\n/Aline/ /aline 301!\n/* '+stagingUrl+'/:splat 200!\n');
++ mkdirSync('netlify-public/aline',{recursive:true});
++ for(const file of ['index.html','preview.svg','aline-compartilhar.jpg'])copyFileSync('Aline/'+file,'netlify-public/aline/'+file);
++ writeFileSync('netlify-public/_headers','/*\n  Cache-Control: no-store\n  X-Robots-Tag: noindex, nofollow\n');
+ }else{
+  // No production proxy, credentials, application assets or login in non-production builds.
+  const blocked='<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Homologação bloqueada</title><h1>Homologação indisponível</h1><p>O servidor independente ainda não foi autorizado e verificado. Nenhum dado de produção pode ser acessado por esta prévia.</p></html>';
+@@ -18,4 +36,4 @@ if(production){
+  writeFileSync('netlify-public/_headers','/*\n  Cache-Control: no-store\n  X-Robots-Tag: noindex, nofollow\n  Content-Security-Policy: default-src \'none\'; frame-ancestors \'none\'; form-action \'none\'\n');
+ }
+ if(production)rmSync('netlify-public/_headers',{force:true});
+-console.log(production?'Production routing generated.':'Non-production build blocked: no upstream.');
++console.log(production?'Production routing generated.':staging?'Staging routing generated.':'Non-production build blocked: no upstream.');
+diff --git a/scripts/preview.mjs b/scripts/preview.mjs
+index a396f75..a641ddf 100644
+--- a/scripts/preview.mjs
++++ b/scripts/preview.mjs
+@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
+ import {pbkdf2Sync} from 'node:crypto';
+ import {createServer} from 'node:http';
+ const {default:worker}=await import('data:text/javascript;base64,'+Buffer.from(readFileSync('dist/server/index.js','utf8')).toString('base64'));
+-const sqlite=new DatabaseSync(':memory:');for(const file of ['drizzle/0000_panel_cloud.sql','drizzle/0001_google_calendar.sql','drizzle/0002_catalog.sql'])sqlite.exec(readFileSync(file,'utf8'));
++const sqlite=new DatabaseSync(':memory:');for(const file of ['drizzle/0000_panel_cloud.sql','drizzle/0001_google_calendar.sql','drizzle/0002_catalog.sql','drizzle/0003_daily.sql'])sqlite.exec(readFileSync(file,'utf8'));
+ const DB={prepare(sql){let args=[];return {bind(...values){args=values;return this},async first(){return sqlite.prepare(sql).get(...args)||null},async all(){return {results:sqlite.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}}}}},async batch(items){sqlite.exec('BEGIN');try{const out=[];for(const stmt of items)out.push(await stmt.run());sqlite.exec('COMMIT');return out}catch(e){sqlite.exec('ROLLBACK');throw e}}};
+ const env={DB,PANEL_PASSWORD_SALT:'preview-only',PANEL_PASSWORD_HASH:pbkdf2Sync('preview-only','preview-only',100000,32,'sha256').toString('hex')};
+ const server=createServer(async(req,res)=>{try{const chunks=[];for await(const chunk of req)chunks.push(chunk);const body=Buffer.concat(chunks);const response=await worker.fetch(new Request('http://localhost:4317'+req.url,{method:req.method,headers:req.headers,...(body.length?{body}: {})}),env);res.writeHead(response.status,Object.fromEntries(response.headers));res.end(Buffer.from(await response.arrayBuffer()));}catch(e){res.writeHead(500);res.end('Preview error');console.error(e.message);}});
+diff --git a/scripts/test-netlify-routing.mjs b/scripts/test-netlify-routing.mjs
+index 1fe103d..4c234fe 100644
+--- a/scripts/test-netlify-routing.mjs
++++ b/scripts/test-netlify-routing.mjs
+@@ -10,11 +10,24 @@ try {
+   mkdirSync(join(root,'scripts'));
+   cpSync('scripts/build-netlify.mjs',join(root,'scripts/build-netlify.mjs'));
+ 
+-  const build=context=>execFileSync(process.execPath,[join(root,'scripts/build-netlify.mjs')],{
+-    cwd:root,encoding:'utf8',env:{...process.env,CONTEXT:context}
++  const build=(context,extraEnv={})=>execFileSync(process.execPath,[join(root,'scripts/build-netlify.mjs')],{
++    cwd:root,encoding:'utf8',env:{...process.env,CONTEXT:context,...extraEnv}
+   });
+   const output=join(root,'netlify-public');
+ 
++  // A fail-closed build must serve the block page with a 503 redirect and
++  // must not route to the supplied host nor to the production host.
++  const assertFailClosed=(stagingWorkerUrl,forbiddenHostPattern)=>{
++    build('deploy-preview',{STAGING_WORKER_URL:stagingWorkerUrl});
++    const blocked=readFileSync(join(output,'index.html'),'utf8');
++    const routes=readFileSync(join(output,'_redirects'),'utf8');
++    assert.match(blocked,/Homologação indisponível/);
++    assert.match(routes,/\/\* \/index\.html 503!/);
++    assert.doesNotMatch(routes,forbiddenHostPattern);
++    assert.doesNotMatch(routes,/goldenwhale131|painel-ferdynan-omni/);
++    assert.equal(existsSync(join(output,'aline')),false);
++  };
++
+   build('deploy-preview');
+   const preview=readFileSync(join(output,'index.html'),'utf8');
+   const previewRoutes=readFileSync(join(output,'_redirects'),'utf8');
+@@ -27,6 +40,28 @@ try {
+   assert.match(previewHeaders,/Content-Security-Policy: default-src 'none'/);
+   assert.equal(existsSync(join(output,'aline')),false);
+ 
++  build('deploy-preview',{STAGING_WORKER_URL:'https://painel-ferdynan-staging.exemplo.workers.dev'});
++  const staging=readFileSync(join(output,'index.html'),'utf8');
++  const stagingRoutes=readFileSync(join(output,'_redirects'),'utf8');
++  const stagingHeaders=readFileSync(join(output,'_headers'),'utf8');
++  assert.match(staging,/Senha de acesso/);
++  assert.match(stagingRoutes,/painel-ferdynan-staging\.exemplo\.workers\.dev\/:splat 200!/);
++  assert.doesNotMatch(stagingRoutes,/goldenwhale131|painel-ferdynan-omni/);
++  assert.match(stagingHeaders,/Cache-Control: no-store/);
++  assert.match(stagingHeaders,/noindex/);
++  assert.equal(existsSync(join(output,'aline','index.html')),true);
++
++  // Guard: a staging variable pointing at the production Worker must still fail closed.
++  assertFailClosed('https://painel-ferdynan-omni-231026.goldenwhale131.chatgpt.site',/painel-ferdynan-omni-231026\.goldenwhale131\.chatgpt\.site/);
++
++  // Guard: the strict allowlist rejects anything that is not exactly
++  // https://painel-ferdynan-staging.<one-label>.workers.dev.
++  assertFailClosed('https://evil.example.com/x',/evil\.example\.com/);
++  assertFailClosed('http://painel-ferdynan-staging.algo.workers.dev',/painel-ferdynan-staging\.algo\.workers\.dev/);
++  assertFailClosed('https://painel-ferdynan-staging.algo.workers.dev/extra',/painel-ferdynan-staging\.algo\.workers\.dev/);
++  assertFailClosed('https://painel-ferdynan-stagingx.workers.dev',/painel-ferdynan-stagingx\.workers\.dev/);
++  assertFailClosed('https://painel-ferdynan-staging.algo.workers.dev:8443',/painel-ferdynan-staging\.algo\.workers\.dev/);
++
+   build('production');
+   const production=readFileSync(join(output,'index.html'),'utf8');
+   const productionRoutes=readFileSync(join(output,'_redirects'),'utf8');
+@@ -35,7 +70,7 @@ try {
+   assert.equal(existsSync(join(output,'aline','index.html')),true);
+   assert.equal(existsSync(join(output,'_headers')),false);
+ 
+-  console.log('Netlify routing verified: preview fails closed; production proxy and public Aline route are generated only for production.');
++  console.log('Netlify routing verified: preview fails closed without staging, proxies to staging when configured, never to production; production proxy and public Aline route are generated only for production.');
+ } finally {
+   rmSync(root,{recursive:true,force:true});
+ }
+diff --git a/scripts/test-setup-staging.mjs b/scripts/test-setup-staging.mjs
+new file mode 100644
+index 0000000..2144abd
+--- /dev/null
++++ b/scripts/test-setup-staging.mjs
+@@ -0,0 +1,214 @@
++// test-setup-staging.mjs — teste do instalador de staging (setup-staging.sh).
++// Roda com: node scripts/test-setup-staging.mjs  (a partir da raiz de um checkout)
++// Não toca rede nem Cloudflare: usa um `wrangler` falso em PATH que registra
++// as chamadas e devolve saídas fixas, e roda o setup-staging.sh real num
++// diretório temporário com os arquivos mínimos.
++// Casos:
++//   (a) D1 já existe -> `d1 create` NÃO é chamado; o database_id existente
++//       é escrito no wrangler.staging.jsonc.
++//   (b) D1 não existe -> `d1 create` é chamado exatamente 1 vez e o id
++//       retornado é escrito no config.
++//   (c) conta errada no whoami -> aborta antes de qualquer escrita
++//       (d1 create e d1 list não chamados; wrangler.staging.jsonc nem é copiado).
++//   (d) patch não aplicado (worker/index.mjs sem ALLOW_NETLIFY_PREVIEWS)
++//       -> aborta antes de qualquer escrita.
++import assert from 'node:assert/strict';
++import {chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
++import {tmpdir} from 'node:os';
++import {dirname, join, resolve} from 'node:path';
++import {spawnSync} from 'node:child_process';
++import {fileURLToPath} from 'node:url';
++
++const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
++const realSetup = join(repoRoot, 'homologacao', 'scripts', 'setup-staging.sh');
++assert.ok(
++  existsSync(realSetup),
++  `não achei o instalador real em ${realSetup} — rode a partir da raiz de um checkout (node scripts/test-setup-staging.mjs)`,
++);
++
++const EXPECTED_ACCOUNT = 'rogerioferdynan@outlook.com';
++const DB = 'painel-ferdynan-staging-db';
++const PLACEHOLDER = 'COLOCAR_DATABASE_ID_AQUI';
++const EXISTING_ID = '11111111-2222-3333-4444-555555555555';
++const CREATED_ID = '99999999-8888-7777-6666-555555555555';
++
++const FAKE_WRANGLER = `#!/usr/bin/env bash
++# wrangler falso: registra a chamada e devolve saídas fixas (sem rede).
++echo "wrangler $*" >> "$FAKE_CALL_LOG"
++case "$1" in
++  whoami)
++    echo "👋 You are logged in with an API Token, associated with the email '$FAKE_WHOAMI_EMAIL'!"
++    ;;
++  d1)
++    case "$2" in
++      list)
++        printf '%s\\n' "$FAKE_D1_LIST_JSON"
++        ;;
++      create)
++        printf '%s\\n' "✅ Successfully created DB '$3' in region WEUR"
++        printf '%s\\n' "Created your database using D1's new storage backend."
++        printf '%s\\n' ""
++        printf '%s\\n' "[[d1_databases]]"
++        printf '%s\\n' "binding = \\"DB\\""
++        printf '%s\\n' "database_name = \\"$3\\""
++        printf '%s\\n' "database_id = \\"$FAKE_CREATE_ID\\""
++        ;;
++      migrations|execute)
++        echo "ok (falso)"
++        ;;
++      *)
++        echo "fake wrangler: subcomando d1 não esperado: $*" >&2; exit 1;;
++    esac
++    ;;
++  deploy)
++    echo "https://painel-ferdynan-staging.falso.workers.dev"
++    ;;
++  secret)
++    cat >/dev/null
++    echo "ok (falso)"
++    ;;
++  *)
++    echo "fake wrangler: comando não esperado: $*" >&2; exit 1;;
++esac
++`;
++
++const CONFIG_STUB = `{
++  // Worker de HOMOLOGAÇÃO — stub mínimo para o teste.
++  "$schema": "https://developers.cloudflare.com/schemas/wrangler.jsonschema.json",
++  "name": "painel-ferdynan-staging",
++  "main": "dist/server/index.js",
++  "compatibility_date": "2026-01-01",
++  "workers_dev": true,
++  "d1_databases": [
++    {
++      "binding": "DB",
++      "database_name": "${DB}",
++      "database_id": "${PLACEHOLDER}"
++    }
++  ],
++  "vars": {
++    "ALLOW_NETLIFY_PREVIEWS": "true"
++  }
++}
++`;
++
++const GEN_PASSWORD_STUB = `console.log('PANEL_PASSWORD_SALT=falso-salt');\nconsole.log('PANEL_PASSWORD_HASH=falso-hash');\n`;
++const SEED_STUB = `console.log("INSERT INTO panel_state VALUES ('main','{\\"ficticio\\":true}',1,'2026-01-01');");\n`;
++const BUILD_STUB = `// stub — nada a construir no teste.\n`;
++
++function mountCase({patchApplied}) {
++  const dir = mkdtempSync(join(tmpdir(), 'omni-setup-test-'));
++  const bin = join(dir, 'bin');
++  mkdirSync(join(dir, 'worker'), {recursive: true});
++  mkdirSync(join(dir, 'homologacao', 'scripts'), {recursive: true});
++  mkdirSync(join(dir, 'scripts'), {recursive: true});
++  mkdirSync(bin, {recursive: true});
++  writeFileSync(
++    join(dir, 'worker', 'index.mjs'),
++    patchApplied ? "// stub com patch\nconst FLAG = 'ALLOW_NETLIFY_PREVIEWS';\n" : '// stub SEM patch\n',
++  );
++  writeFileSync(join(dir, 'homologacao', 'wrangler.staging.jsonc'), CONFIG_STUB);
++  cpSync(realSetup, join(dir, 'homologacao', 'scripts', 'setup-staging.sh'));
++  writeFileSync(join(dir, 'homologacao', 'scripts', 'gen-staging-password.mjs'), GEN_PASSWORD_STUB);
++  writeFileSync(join(dir, 'homologacao', 'scripts', 'seed-staging.mjs'), SEED_STUB);
++  writeFileSync(join(dir, 'scripts', 'build-cloud.mjs'), BUILD_STUB);
++  const fakeWrangler = join(bin, 'wrangler');
++  writeFileSync(fakeWrangler, FAKE_WRANGLER);
++  chmodSync(fakeWrangler, 0o755);
++  const log = join(dir, 'calls.log');
++  writeFileSync(log, '');
++  return {dir, bin, log};
++}
++
++function runSetup({dir, bin, log, whoamiEmail, d1List}) {
++  const env = {
++    ...process.env,
++    PATH: `${bin}:${process.env.PATH}`,
++    OMNI_STAGING_NONINTERACTIVE: '1',
++    FAKE_CALL_LOG: log,
++    FAKE_WHOAMI_EMAIL: whoamiEmail,
++    FAKE_D1_LIST_JSON: d1List,
++    FAKE_CREATE_ID: CREATED_ID,
++  };
++  return spawnSync('bash', ['homologacao/scripts/setup-staging.sh'], {cwd: dir, env, input: '', encoding: 'utf8'});
++}
++
++function calls(log) {
++  return readFileSync(log, 'utf8').split('\n').filter(Boolean);
++}
++function countCalls(log, needle) {
++  return calls(log).filter((l) => l.includes(needle)).length;
++}
++function failOutput(r) {
++  return `\nstdout:\n${r.stdout}\nstderr:\n${r.stderr}`;
++}
++
++function caseA() {
++  const t = mountCase({patchApplied: true});
++  try {
++    const r = runSetup({
++      ...t,
++      whoamiEmail: EXPECTED_ACCOUNT,
++      d1List: JSON.stringify([{uuid: EXISTING_ID, name: DB}]),
++    });
++    assert.equal(r.status, 0, `(a) esperava saída 0, saiu ${r.status}${failOutput(r)}`);
++    assert.equal(countCalls(t.log, 'd1 create'), 0, `(a) d1 create não deveria ter sido chamado. Chamadas:\n${calls(t.log).join('\n')}`);
++    const cfg = readFileSync(join(t.dir, 'wrangler.staging.jsonc'), 'utf8');
++    assert.ok(cfg.includes(EXISTING_ID), '(a) database_id existente não foi escrito no config');
++    assert.ok(!cfg.includes(PLACEHOLDER), '(a) placeholder continua no config');
++    console.log('(a) OK — D1 existente reutilizado, sem d1 create, id existente escrito no config');
++  } finally {
++    rmSync(t.dir, {recursive: true, force: true});
++  }
++}
++
++function caseB() {
++  const t = mountCase({patchApplied: true});
++  try {
++    const r = runSetup({...t, whoamiEmail: EXPECTED_ACCOUNT, d1List: '[]'});
++    assert.equal(r.status, 0, `(b) esperava saída 0, saiu ${r.status}${failOutput(r)}`);
++    assert.equal(countCalls(t.log, 'd1 create'), 1, `(b) d1 create deveria ter sido chamado exatamente 1 vez. Chamadas:\n${calls(t.log).join('\n')}`);
++    const cfg = readFileSync(join(t.dir, 'wrangler.staging.jsonc'), 'utf8');
++    assert.ok(cfg.includes(CREATED_ID), '(b) database_id retornado pelo create não foi escrito no config');
++    assert.ok(!cfg.includes(PLACEHOLDER), '(b) placeholder continua no config');
++    console.log('(b) OK — D1 inexistente criado 1 vez, id retornado escrito no config');
++  } finally {
++    rmSync(t.dir, {recursive: true, force: true});
++  }
++}
++
++function caseC() {
++  const t = mountCase({patchApplied: true});
++  try {
++    const r = runSetup({...t, whoamiEmail: 'outra-conta@exemplo.com', d1List: '[]'});
++    assert.notEqual(r.status, 0, `(c) esperava saída diferente de 0 com conta errada${failOutput(r)}`);
++    assert.equal(countCalls(t.log, 'd1 create'), 0, '(c) d1 create não deveria ter sido chamado');
++    assert.equal(countCalls(t.log, 'd1 list'), 0, '(c) d1 list não deveria ter sido chamado');
++    assert.ok(!existsSync(join(t.dir, 'wrangler.staging.jsonc')), '(c) wrangler.staging.jsonc não deveria nem ter sido copiado');
++    assert.ok(r.stderr.includes(EXPECTED_ACCOUNT), '(c) a mensagem de erro deveria citar a conta esperada');
++    console.log('(c) OK — conta errada aborta antes de qualquer escrita');
++  } finally {
++    rmSync(t.dir, {recursive: true, force: true});
++  }
++}
++
++function caseD() {
++  const t = mountCase({patchApplied: false});
++  try {
++    const r = runSetup({...t, whoamiEmail: EXPECTED_ACCOUNT, d1List: '[]'});
++    assert.notEqual(r.status, 0, `(d) esperava saída diferente de 0 sem o patch${failOutput(r)}`);
++    assert.equal(countCalls(t.log, 'd1 create'), 0, '(d) d1 create não deveria ter sido chamado');
++    assert.equal(countCalls(t.log, 'd1 list'), 0, '(d) d1 list não deveria ter sido chamado');
++    assert.ok(!existsSync(join(t.dir, 'wrangler.staging.jsonc')), '(d) wrangler.staging.jsonc não deveria nem ter sido copiado');
++    assert.ok(r.stderr.includes('ALLOW_NETLIFY_PREVIEWS'), '(d) a mensagem de erro deveria citar o patch');
++    console.log('(d) OK — patch não aplicado aborta antes de qualquer escrita');
++  } finally {
++    rmSync(t.dir, {recursive: true, force: true});
++  }
++}
++
++caseA();
++caseB();
++caseC();
++caseD();
++console.log('test-setup-staging: 4/4 casos passaram.');
+diff --git a/scripts/test-staging-isolation.mjs b/scripts/test-staging-isolation.mjs
+new file mode 100644
+index 0000000..033f6bd
+--- /dev/null
++++ b/scripts/test-staging-isolation.mjs
+@@ -0,0 +1,101 @@
++// Staging origin isolation + Google Calendar disabled in staging.
++// Same harness as scripts/test-cloud.mjs: dist/server/index.js via a data URL,
++// an in-memory node:sqlite DB, no network. Run after the build:
++//   node scripts/build-cloud.mjs && node scripts/test-staging-isolation.mjs
++import {readFileSync} from 'node:fs';
++import {DatabaseSync} from 'node:sqlite';
++import {pbkdf2Sync} from 'node:crypto';
++import assert from 'node:assert/strict';
++const {default:worker}=await import('data:text/javascript;base64,'+Buffer.from(readFileSync('dist/server/index.js','utf8')).toString('base64'));
++const salt='test-only-salt';
++const hash=pbkdf2Sync('test-pass',salt,100000,32,'sha256').toString('hex');
++const PROD_ORIGIN='https://painel.rogerioferdynan.com';
++const NETLIFY_ORIGIN='https://painel-ferdynan.netlify.app';
++const PREVIEW_ORIGIN='https://deploy-preview-2--painel-ferdynan.netlify.app';
++const STAGING_WORKER_ORIGIN='https://painel-ferdynan-staging.exemplo.workers.dev';
++const SELF_ORIGIN='https://panel.test';
++const CAL_DISABLED='Google Agenda desativado no ambiente de homologação.';
++const payload={state:{stats:{shows:1,faturamento:'R$ 500',propostas:0},inbox:{aProcessar:[{id:'t1',text:'teste',done:false}],alta:[],media:[],delegar:[]}},fields:{0:'42'},pricing2026:{'shows-pequenos':'1'}};
++function makeEnv(extra={}){
++  const sqlite=new DatabaseSync(':memory:');
++  sqlite.exec(readFileSync('drizzle/0000_panel_cloud.sql','utf8'));
++  sqlite.exec(readFileSync('drizzle/0001_google_calendar.sql','utf8'));
++  sqlite.exec(readFileSync('drizzle/0003_daily.sql','utf8'));
++  const DB={prepare(sql){let args=[];return {bind(...values){args=values;return this},async first(){return sqlite.prepare(sql).get(...args)||null},async all(){return {results:sqlite.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}}}}},async batch(items){sqlite.exec('BEGIN');try{const out=[];for(const stmt of items)out.push(await stmt.run());sqlite.exec('COMMIT');return out}catch(e){sqlite.exec('ROLLBACK');throw e}}};
++  return {DB,PANEL_PASSWORD_SALT:salt,PANEL_PASSWORD_HASH:hash,...extra};
++}
++function client(env,requestOrigin){
++  return (path,options={})=>worker.fetch(new Request(requestOrigin+path,options),env,{});
++}
++let ipCounter=0;
++async function login(fetch,origin){
++  const ip='test-ip-'+(++ipCounter);
++  return fetch('/api/login',{method:'POST',headers:{Origin:origin,'CF-Connecting-IP':ip},body:new URLSearchParams({password:'test-pass'})});
++}
++function cookieOf(response){
++  const setCookie=response.headers.get('set-cookie');
++  assert.ok(setCookie,'login sem Set-Cookie');
++  return setCookie.split(';')[0];
++}
++
++// ---- (i) Staging via ALLOW_NETLIFY_PREVIEWS=true ---------------------------
++const stagingEnv=makeEnv({ALLOW_NETLIFY_PREVIEWS:'true'});
++const staging=client(stagingEnv,STAGING_WORKER_ORIGIN);
++assert.equal((await login(staging,PROD_ORIGIN)).status,403,'staging: login com Origin de produção deve ser 403');
++assert.equal((await login(staging,NETLIFY_ORIGIN)).status,403,'staging: login com Origin painel-ferdynan.netlify.app deve ser 403');
++assert.equal((await login(staging,'https://attacker.test')).status,403,'staging: login com Origin de atacante deve ser 403');
++const previewLogin=await login(staging,PREVIEW_ORIGIN);
++assert.equal(previewLogin.status,303,'staging: login com Origin deploy-preview-2 deve ser 303');
++const stagingCookie=cookieOf(previewLogin);
++const selfLogin=await login(staging,STAGING_WORKER_ORIGIN);
++assert.equal(selfLogin.status,303,'staging: login com Origin igual à origem do Worker deve ser 303');
++
++// ---- (i) Staging via STAGING_ORIGINS apenas (sem a flag) --------------------
++const originsEnv=makeEnv({STAGING_ORIGINS:PROD_ORIGIN+',https://outra.test'});
++const origins=client(originsEnv,STAGING_WORKER_ORIGIN);
++assert.equal((await login(origins,PROD_ORIGIN)).status,403,'staging: origem de produção listada em STAGING_ORIGINS deve ser ignorada (403)');
++assert.equal((await login(origins,PREVIEW_ORIGIN)).status,303,'staging: deploy-preview continua válido quando o modo staging vem de STAGING_ORIGINS');
++const otherLogin=await login(origins,'https://outra.test');
++assert.equal(otherLogin.status,303,'staging: outra entrada de STAGING_ORIGINS continua válida');
++const netlifyOriginsEnv=makeEnv({STAGING_ORIGINS:NETLIFY_ORIGIN});
++const netlifyOrigins=client(netlifyOriginsEnv,STAGING_WORKER_ORIGIN);
++assert.equal((await login(netlifyOrigins,NETLIFY_ORIGIN)).status,403,'staging: painel-ferdynan.netlify.app listado em STAGING_ORIGINS deve ser ignorado (403)');
++
++// ---- (iii) Calendário em staging: 503 antes de qualquer OAuth/redirect -------
++const calStatus=await staging('/api/calendar/status');
++assert.equal(calStatus.status,503,'staging: GET /api/calendar/status deve ser 503');
++assert.match(await calStatus.text(),new RegExp(CAL_DISABLED.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')),'staging: /api/calendar/status deve trazer a mensagem explícita');
++const calCallback=await staging('/api/calendar/oauth/callback?state='+'a'.repeat(64)+'&code=test',{method:'POST'});
++assert.equal(calCallback.status,503,'staging: POST /api/calendar/oauth/callback deve ser 503');
++assert.notEqual(calCallback.status,303,'staging: callback nunca pode ser 303');
++assert.equal(calCallback.headers.get('location'),null,'staging: callback não pode redirecionar para produção');
++const calEvents=await staging('/api/calendar/events?from=2026-12-01T00:00:00-03:00&to=2026-12-02T00:00:00-03:00');
++assert.equal(calEvents.status,503,'staging: GET /api/calendar/events deve ser 503');
++const calConnect=await staging('/api/calendar/connect',{method:'POST',headers:{Cookie:stagingCookie,Origin:PREVIEW_ORIGIN}});
++assert.equal(calConnect.status,503,'staging: POST /api/calendar/connect autenticado também deve ser 503');
++
++// ---- (iv) PUT /api/state em staging -----------------------------------------
++const stateHeaders={Cookie:stagingCookie,'Content-Type':'application/json'};
++const stateBody=JSON.stringify({revision:0,payload});
++assert.equal((await staging('/api/state',{method:'PUT',headers:{...stateHeaders,Origin:PROD_ORIGIN},body:stateBody})).status,403,'staging: PUT /api/state com Origin de produção deve ser 403');
++assert.equal((await staging('/api/state',{method:'PUT',headers:{...stateHeaders,Origin:PREVIEW_ORIGIN},body:stateBody})).status,200,'staging: PUT /api/state com Origin de preview deve ser 200');
++
++// ---- (ii) Produção: comportamento atual preservado ---------------------------
++const prodEnv=makeEnv();
++const prod=client(prodEnv,SELF_ORIGIN);
++const prodLogin=await login(prod,PROD_ORIGIN);
++assert.equal(prodLogin.status,303,'produção: login com Origin de produção deve ser 303');
++const prodCookie=cookieOf(prodLogin);
++assert.equal((await login(prod,NETLIFY_ORIGIN)).status,303,'produção: login com Origin painel-ferdynan.netlify.app deve ser 303');
++assert.equal((await login(prod,PREVIEW_ORIGIN)).status,403,'produção: login com Origin deploy-preview deve ser 403');
++assert.equal((await login(prod,SELF_ORIGIN)).status,303,'produção: login com Origin igual à origem do request deve ser 303');
++assert.equal((await login(prod,'https://attacker.test')).status,403,'produção: login com Origin de atacante deve ser 403');
++
++// ---- (iii) Calendário em produção: nada muda ---------------------------------
++const prodCalStatus=await prod('/api/calendar/status');
++assert.equal(prodCalStatus.status,401,'produção: GET /api/calendar/status sem autenticação deve ser 401 (não o 503 de staging)');
++const prodCalAuthed=await prod('/api/calendar/status',{headers:{Cookie:prodCookie}});
++assert.equal(prodCalAuthed.status,200,'produção: GET /api/calendar/status autenticado deve ser 200');
++assert.deepEqual(await prodCalAuthed.json(),{configured:false,connected:false,calendar:'contato@rogerioferdynan.com',redirectUri:PROD_ORIGIN+'/api/calendar/oauth/callback'});
++
++console.log('Verificado: staging rejeita as duas origens de produção (mesmo listadas em STAGING_ORIGINS), aceita deploy-preview e a própria origem do Worker; calendário 503 em staging antes de qualquer OAuth/redirect; produção preserva login nas origens de produção, rejeita preview e mantém o calendário (401 sem auth, 200 com auth).');
+diff --git a/worker/index.mjs b/worker/index.mjs
+index 22be116..c92ddc2 100644
+--- a/worker/index.mjs
++++ b/worker/index.mjs
+@@ -17,12 +17,23 @@ export function validPayload(p){return plain(p)&&plain(p.state)&&plain(p.state.s
+ async function readState(db){const row=await db.prepare('SELECT payload, revision, updated_at FROM panel_state WHERE id = ?').bind(KEY).first();return row?{payload:JSON.parse(row.payload),revision:row.revision,updatedAt:row.updated_at}:{payload:null,revision:0,updatedAt:null};}
+ export function loginPage(error=''){return `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Entrar · Painel Ferdynan</title><style>body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#0d1015;color:#edf0f3;font:16px system-ui}main{width:min(360px,calc(100% - 64px));padding:32px;background:#151b23;border:1px solid #303844;border-radius:16px}small{color:#d8b477;letter-spacing:.14em}h1{font-size:25px;margin:20px 0 8px}p{color:#a2adbd;font-size:14px;line-height:1.6}label{display:block;margin-top:24px;font-size:13px}input,button{box-sizing:border-box;width:100%;padding:14px;margin:9px 0;border:1px solid #485260;border-radius:8px;font:inherit}input{background:#0d1015;color:white}button{background:#d8b477;color:#15110b;font-weight:650;cursor:pointer}.error{color:#ffb9b9}input:focus{outline:2px solid #d8b477}</style><main><small>OMNI / LEGACY</small><h1>Seu painel, protegido.</h1><p>Entre para acessar tarefas, valores e seus dados salvos na nuvem.</p>${error?'<p role="alert" class="error">'+error+'</p>':''}<form action="/api/login" method="post"><label for="password">Senha de acesso</label><input type="password" inputmode="numeric" id="password" name="password" autocomplete="current-password" required autofocus maxlength="128"><button type="submit">Entrar no painel</button></form></main></html>`;}
+ function html(content,status=200){return new Response(content,{status,headers:{...headers,'Content-Type':'text/html; charset=utf-8'}});}
+-function sameOrigin(req){const origin=req.headers.get('Origin');return origin===new URL(req.url).origin||origin==='https://painel.rogerioferdynan.com'||origin==='https://painel-ferdynan.netlify.app';}
++// Staging origins are allowed ONLY when the Worker itself opts in with
++// ALLOW_NETLIFY_PREVIEWS=true (set only on the staging Worker) or lists
++// them in STAGING_ORIGINS. Production sets neither, so its behaviour is
++// unchanged. Preview hosts are deploy-preview-<n>--painel-ferdynan.netlify.app.
++// In staging mode the two production origins are NEVER accepted, even if
++// listed in STAGING_ORIGINS, and Google Calendar is fully disabled (see the
++// /api/calendar/* block in fetch): staging must never redirect to production.
++const PROD_ORIGINS=['https://painel.rogerioferdynan.com','https://painel-ferdynan.netlify.app'];
++const PREVIEW_ORIGIN_RE=/^https:\/\/deploy-preview-\d+--painel-ferdynan\.netlify\.app$/;
++function isStaging(env){return !!(env&&(env.ALLOW_NETLIFY_PREVIEWS==='true'||(env.STAGING_ORIGINS||'').trim()));}
++function sameOrigin(req,env){const origin=req.headers.get('Origin')||'';if(origin===new URL(req.url).origin)return true;if(isStaging(env)){if(PROD_ORIGINS.includes(origin))return false;if(PREVIEW_ORIGIN_RE.test(origin))return true;if(env.STAGING_ORIGINS)return env.STAGING_ORIGINS.split(',').map(s=>s.trim()).filter(o=>!PROD_ORIGINS.includes(o)).includes(origin);return false;}if(PROD_ORIGINS.includes(origin))return true;if(env&&env.ALLOW_NETLIFY_PREVIEWS==='true'&&PREVIEW_ORIGIN_RE.test(origin))return true;if(env&&env.STAGING_ORIGINS)return env.STAGING_ORIGINS.split(',').map(s=>s.trim()).includes(origin);return false;}
+ export default {async fetch(req,env){try{
+ const url=new URL(req.url),db=env.DB;
++const checkOrigin=r=>sameOrigin(r,env);
+ if(!db||!env.PANEL_PASSWORD_HASH||!env.PANEL_PASSWORD_SALT)return html('<h1>Painel em configuração</h1><p>Tente novamente em instantes.</p>',503);
+ if(req.method==='POST'&&url.pathname==='/api/login'){
+-if(!sameOrigin(req))return json({error:'Origem inválida'},403);
++if(!checkOrigin(req))return json({error:'Origem inválida'},403);
+ if(Number(req.headers.get('Content-Length')||0)>2048)return json({error:'Solicitação grande demais'},413);
+ const attemptKey=await sha(req.headers.get('CF-Connecting-IP')||'unknown');const now=Date.now();
+ const attempt=await db.prepare('SELECT failures, reset_at FROM panel_login_attempts WHERE attempt_key = ?').bind(attemptKey).first();
+@@ -33,16 +44,20 @@ if(!match){await db.prepare('INSERT INTO panel_login_attempts (attempt_key,failu
+ const token=hex(crypto.getRandomValues(new Uint8Array(32)));await db.batch([db.prepare('INSERT INTO panel_sessions (token_hash,expires_at) VALUES (?,?)').bind(await sha(token),now+43200000),db.prepare('DELETE FROM panel_login_attempts WHERE attempt_key = ?').bind(attemptKey),db.prepare('DELETE FROM panel_sessions WHERE expires_at <= ?').bind(now)]);
+ return redirect('/',COOKIE+'='+token+'; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200');
+ }
++// Staging has no Google Calendar: block every /api/calendar/* route here,
++// before any auth, OAuth or redirect logic, so staging can never redirect
++// to the production domain (calendar.mjs hard-codes the production callback).
++if(isStaging(env)&&url.pathname.startsWith('/api/calendar/'))return json({error:'Google Agenda desativado no ambiente de homologação.'},503);
+ const auth=await authenticated(req,db);
+-if(url.pathname.startsWith('/api/calendar/'))return calendarRequest(req,env,{authenticated:auth,sessionHash:cookieValue(req)?await sha(cookieValue(req)):'',sameOrigin});
++if(url.pathname.startsWith('/api/calendar/'))return calendarRequest(req,env,{authenticated:auth,sessionHash:cookieValue(req)?await sha(cookieValue(req)):'',sameOrigin:checkOrigin});
+ if(!auth){if(url.pathname.startsWith('/api/'))return json({error:'Entre novamente para continuar.'},401);return html(loginPage());}
+-if(url.pathname==='/api/logout'&&req.method==='POST'){if(!sameOrigin(req))return json({error:'Origem inválida'},403);await db.prepare('DELETE FROM panel_sessions WHERE token_hash = ?').bind(await sha(cookieValue(req))).run();return redirect('/',COOKIE+'=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0');}
+-if(url.pathname==='/api/catalog')return catalogRequest(req,env,{authenticated:auth,sameOrigin});
+-  if(url.pathname==='/api/daily')return dailyRequest(req,env,{sameOrigin});
++if(url.pathname==='/api/logout'&&req.method==='POST'){if(!checkOrigin(req))return json({error:'Origem inválida'},403);await db.prepare('DELETE FROM panel_sessions WHERE token_hash = ?').bind(await sha(cookieValue(req))).run();return redirect('/',COOKIE+'=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0');}
++if(url.pathname==='/api/catalog')return catalogRequest(req,env,{authenticated:auth,sameOrigin:checkOrigin});
++  if(url.pathname==='/api/daily')return dailyRequest(req,env,{sameOrigin:checkOrigin});
+ if(url.pathname==='/api/state'){
+ if(req.method==='GET')return json(await readState(db));
+ if(req.method!=='PUT')return json({error:'Método inválido'},405);
+-if(!sameOrigin(req))return json({error:'Origem inválida'},403);
++if(!checkOrigin(req))return json({error:'Origem inválida'},403);
+ const body=await req.text();if(body.length>524288)return json({error:'Backup excede 512 KB'},413);let data;try{data=JSON.parse(body)}catch{return json({error:'JSON inválido'},400)};
+ if(!plain(data)||!Number.isSafeInteger(data.revision)||data.revision<0||!validPayload(data.payload))return json({error:'Dados inválidos'},400);
+ const time=new Date().toISOString(),payload=JSON.stringify(data.payload);let result;
