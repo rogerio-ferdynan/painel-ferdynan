@@ -4,15 +4,17 @@
  * para o D1 de homologação. Sem rede, sem credencial, sem dado real.
  *
  * Uso (na raiz do repo, após aplicar as migrações no D1 de staging):
- *   node scripts/seed-staging.mjs > seed-staging.sql
+ *   node homologacao/scripts/seed-staging.mjs > seed-staging.sql
  *   wrangler d1 execute painel-ferdynan-staging-db \
  *     --config wrangler.staging.jsonc --file seed-staging.sql
+ * O script roda a partir de homologacao/scripts/ e importa
+ * web/daily-model.mjs da raiz (../../web/daily-model.mjs).
  *
  * O payload de panel_state respeita o contrato validPayload de
  * worker/index.mjs; o snapshot respeita validDailySnapshot de
  * web/daily-model.mjs. Tudo marcado como fictício/teste.
  */
-import { validDailySnapshot } from '../web/daily-model.mjs';
+import { validDailySnapshot } from '../../web/daily-model.mjs';
 
 const sqlEscape = (s) => s.replace(/'/g, "''");
 
