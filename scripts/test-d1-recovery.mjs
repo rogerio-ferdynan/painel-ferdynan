@@ -25,7 +25,8 @@ try{
  INSERT INTO panel_catalog_snapshots VALUES ('snap','{}','2026-01-01','active');
  INSERT INTO panel_catalog_active VALUES ('main','snap');
  INSERT INTO panel_catalog_nodes VALUES ('snap','node','','Fixture','test','folder',0,'2026-01-01','fixture');
- INSERT INTO panel_catalog_links VALUES ('snap','link','Fixture','https://example.invalid','test','[]','[]','["node"]','[]','fixture');`);
+ INSERT INTO panel_catalog_links VALUES ('snap','link','Fixture','https://example.invalid','test','[]','[]','["node"]','[]','fixture');
+ INSERT INTO panel_daily_snapshots VALUES ('latest','{"fixture":true}','2026-01-01');`);
  call('execute','source',['--file',seed]);
  const tables=rows('source',"SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'panel_%' ORDER BY name").map(x=>x.name);
  assert.equal(tables.length,10);
