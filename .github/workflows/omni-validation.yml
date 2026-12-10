@@ -45,3 +45,38 @@ jobs:
       - run: '"$OMNI_TOOLS/node_modules/.bin/playwright" install --with-deps chromium'
       - run: node scripts/build-cloud.mjs
       - run: node scripts/test-dashboard-browser.mjs
+  staging-patch-validation:
+    # Valida o patch de homologação (homologacao/staging.patch) num checkout
+    # limpo: aplica o patch sobre o head da branch e roda a suíte completa,
+    # incluindo os testes de isolamento de staging. Os jobs acima rodam o
+    # código da branch SEM o patch; só este job prova o código com o patch.
+    # Não roda o teste de navegador (Playwright): ele já é coberto pelo job
+    # isolated-recovery-and-browser sobre o código da branch.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OMNI_TOOLS: .omni-tools
+      OMNI_WRANGLER: .omni-tools/node_modules/.bin/wrangler
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: git apply --ignore-whitespace homologacao/staging.patch
+      - run: node scripts/build-cloud.mjs
+      - run: node scripts/test-cloud.mjs
+      - run: node scripts/test-agenda.mjs
+      - run: node scripts/test-catalog.mjs
+      - run: node scripts/test-tour.mjs
+      - run: node scripts/test-daily.mjs
+      - run: node scripts/test-crm.mjs
+      - run: node scripts/test-calendar.mjs
+      - run: node scripts/test-staging-isolation.mjs
+      - run: node scripts/test-setup-staging.mjs
+      - run: node scripts/build-netlify.mjs
+      - run: node scripts/test-netlify-routing.mjs
+      - run: npm install --prefix "$OMNI_TOOLS" --no-audit --no-fund wrangler@4.168.0
+      - run: node scripts/test-d1-recovery.mjs
