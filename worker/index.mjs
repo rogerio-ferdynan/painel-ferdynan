@@ -1,5 +1,6 @@
 import {calendarRequest} from './calendar.mjs';
 import {catalogRequest} from './catalog.mjs';
+import {dailyRequest} from './daily.mjs';
 import {validAgenda} from '../web/agenda-model.mjs';
 import {validMarketing} from '../web/tour-model.mjs';
 const COOKIE='__Host-ferdynan_session';
@@ -37,6 +38,7 @@ if(url.pathname.startsWith('/api/calendar/'))return calendarRequest(req,env,{aut
 if(!auth){if(url.pathname.startsWith('/api/'))return json({error:'Entre novamente para continuar.'},401);return html(loginPage());}
 if(url.pathname==='/api/logout'&&req.method==='POST'){if(!sameOrigin(req))return json({error:'Origem inválida'},403);await db.prepare('DELETE FROM panel_sessions WHERE token_hash = ?').bind(await sha(cookieValue(req))).run();return redirect('/',COOKIE+'=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0');}
 if(url.pathname==='/api/catalog')return catalogRequest(req,env,{authenticated:auth,sameOrigin});
+  if(url.pathname==='/api/daily')return dailyRequest(req,env,{sameOrigin});
 if(url.pathname==='/api/state'){
 if(req.method==='GET')return json(await readState(db));
 if(req.method!=='PUT')return json({error:'Método inválido'},405);
