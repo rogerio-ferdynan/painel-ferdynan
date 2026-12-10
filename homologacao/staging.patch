@@ -6,8 +6,12 @@ worker/index.mjs do repo é CRLF; o conteúdo aplicado preserva o CRLF.)
 Versão 3, 10/12/2026 (v3): revisão corretiva de isolamento do staging.
 A v2 mantinha a origem de produção válida mesmo em staging e não bloqueava
 o Google Agenda; a v3 corrige isso, endurece a allowlist de STAGING_WORKER_URL,
-acrescenta testes de isolamento e do instalador. A v3 SUBSTITUI a v2: aplicar
-sobre o head 86d7b2f, NUNCA sobre a v2 já aplicada. Validada em checkout limpo:
+acrescenta testes de isolamento e do instalador. A v3 SUBSTITUI a v2.
+STATUS 10/12/2026: APLICADO ao código da branch (a partir do head 52f97b3).
+Este arquivo fica como registro auditado — NÃO aplicar de novo. Conferir a
+incorporação com: git apply --check --reverse --ignore-whitespace
+homologacao/staging.patch (o job staging-patch-validation faz isso a cada run).
+Validada em checkout limpo:
 git apply --check --ignore-whitespace OK + suíte completa (build-cloud,
 test-cloud, test-agenda, test-catalog, test-tour, test-daily, test-crm,
 test-calendar, test-staging-isolation, test-setup-staging, test-d1-recovery,
