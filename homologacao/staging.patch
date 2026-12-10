@@ -1,0 +1,133 @@
+OMNI LEGACY — patch de homologação (branch omni/governance-foundation, PR nº 2)
+================================================================================
+Aplicar na raiz do repo:  git apply staging.patch   (depois revisar com git diff)
+Não aplicado neste ambiente; nenhum teste foi executado aqui contra este patch.
+Após aplicar, rodar: node scripts/build-cloud.mjs && node scripts/test-cloud.mjs
+&& node scripts/test-daily.mjs && node scripts/test-netlify-routing.mjs
+&& node scripts/build-netlify.mjs
+
+Resumo das mudanças:
+ 1. scripts/build-netlify.mjs — prévia aponta para o Worker de staging quando
+    STAGING_WORKER_URL está definida (escopo Deploy Previews na Netlify);
+    sem ela, ou apontando para produção, continua o bloqueio 503.
+    Produção: zero mudança.
+ 2. worker/index.mjs — sameOrigin aceita a origem do deploy preview somente
+    quando env.ALLOW_NETLIFY_PREVIEWS === 'true' (só no Worker de staging),
+    ou origens listadas em env.STAGING_ORIGINS. Sem a flag, idêntico a hoje.
+ 3. scripts/preview.mjs — inclui drizzle/0003_daily.sql (a prévia local
+    não tinha panel_daily_snapshots; /api/daily falhava nela).
+ 4. scripts/test-netlify-routing.mjs — casos de staging + trava anti-produção.
+
+--- a/scripts/build-netlify.mjs
++++ b/scripts/build-netlify.mjs
+@@ -3,9 +3,22 @@
+ const context=process.env.CONTEXT;
+ const production=context==='production';
++const PROD_WORKER_URL='https://painel-ferdynan-omni-231026.goldenwhale131.chatgpt.site';
++// Staging is opt-in and fail-closed: only a deploy/branch preview whose
++// STAGING_WORKER_URL env var (Netlify, scope "Deploy Previews") points at
++// a non-production Worker gets proxied. Any other value keeps the block.
++const stagingUrl=(process.env.STAGING_WORKER_URL||'').trim().replace(/\/$/,'');
++const staging=(context==='deploy-preview'||context==='branch-deploy')&&stagingUrl.startsWith('https://')&&stagingUrl!==PROD_WORKER_URL&&!stagingUrl.includes('painel-ferdynan-omni-231026');
+ mkdirSync('netlify-public',{recursive:true});
+ rmSync('netlify-public/_redirects',{force:true});
+ if(production){
+  writeFileSync('netlify-public/index.html',loginPage());
+- writeFileSync('netlify-public/_redirects','/aline /aline/index.html 200!\n/aline/ /aline/index.html 200!\n/Aline /aline 301!\n/Aline/ /aline 301!\n/* https://painel-ferdynan-omni-231026.goldenwhale131.chatgpt.site/:splat 200!\n');
++ writeFileSync('netlify-public/_redirects','/aline /aline/index.html 200!\n/aline/ /aline/index.html 200!\n/Aline /aline 301!\n/Aline/ /aline 301!\n/* '+PROD_WORKER_URL+'/:splat 200!\n');
+  mkdirSync('netlify-public/aline',{recursive:true});
+  for(const file of ['index.html','preview.svg','aline-compartilhar.jpg'])copyFileSync('Aline/'+file,'netlify-public/aline/'+file);
++}else if(staging){
++ // Homologação: mesmas rotas da produção, mas para o Worker de staging.
++ // A prévia continua com no-store e noindex; nada de produção é servido.
++ writeFileSync('netlify-public/index.html',loginPage());
++ writeFileSync('netlify-public/_redirects','/aline /aline/index.html 200!\n/aline/ /aline/index.html 200!\n/Aline /aline 301!\n/Aline/ /aline 301!\n/* '+stagingUrl+'/:splat 200!\n');
++ mkdirSync('netlify-public/aline',{recursive:true});
++ for(const file of ['index.html','preview.svg','aline-compartilhar.jpg'])copyFileSync('Aline/'+file,'netlify-public/aline/'+file);
++ writeFileSync('netlify-public/_headers','/*\n  Cache-Control: no-store\n  X-Robots-Tag: noindex, nofollow\n');
+ }else{
+  // No production proxy, credentials, application assets or login in non-production builds.
+  const blocked='<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Homologação bloqueada</title><h1>Homologação indisponível</h1><p>O servidor independente ainda não foi autorizado e verificado. Nenhum dado de produção pode ser acessado por esta prévia.</p></html>';
+@@ -12,10 +12,10 @@
+  rmSync('netlify-public/aline',{recursive:true,force:true});
+  writeFileSync('netlify-public/index.html',blocked);
+  writeFileSync('netlify-public/_redirects','/* /index.html 503!\n');
+  writeFileSync('netlify-public/_headers','/*\n  Cache-Control: no-store\n  X-Robots-Tag: noindex, nofollow\n  Content-Security-Policy: default-src \'none\'; frame-ancestors \'none\'; form-action \'none\'\n');
+ }
+ if(production)rmSync('netlify-public/_headers',{force:true});
+-console.log(production?'Production routing generated.':'Non-production build blocked: no upstream.');
++console.log(production?'Production routing generated.':staging?'Staging routing generated.':'Non-production build blocked: no upstream.');
+
+--- a/worker/index.mjs
++++ b/worker/index.mjs
+@@ -19,2 +19,3 @@
+ const redirect=(url,cookie)=>new Response(null,{status:303,headers:{...headers,Location:url,...(cookie?{'Set-Cookie':cookie}:{})}});
+-function sameOrigin(req){const origin=req.headers.get('Origin');return origin===new URL(req.url).origin||origin==='https://painel.rogerioferdynan.com'||origin==='https://painel-ferdynan.netlify.app';}
++// Staging origins are allowed ONLY when the Worker itself opts in with
++// ALLOW_NETLIFY_PREVIEWS=true (set only on the staging Worker) or lists
++// them in STAGING_ORIGINS. Production sets neither, so its behaviour is
++// unchanged. Preview hosts are deploy-preview-<n>--painel-ferdynan.netlify.app.
++function sameOrigin(req,env){const origin=req.headers.get('Origin')||'';if(origin===new URL(req.url).origin||origin==='https://painel.rogerioferdynan.com'||origin==='https://painel-ferdynan.netlify.app')return true;if(env&&env.ALLOW_NETLIFY_PREVIEWS==='true'&&/^https:\/\/deploy-preview-\d+--painel-ferdynan\.netlify\.app$/.test(origin))return true;if(env&&env.STAGING_ORIGINS)return env.STAGING_ORIGINS.split(',').map(s=>s.trim()).includes(origin);return false;}
+@@ -21,2 +21,3 @@
+ export default {async fetch(req,env){try{
+ const url=new URL(req.url),db=env.DB;
++const checkOrigin=r=>sameOrigin(r,env);
+@@ -24,2 +24,2 @@
+ if(req.method==='POST'&&url.pathname==='/api/login'){
+-if(!sameOrigin(req))return json({error:'Origem inválida'},403);
++if(!checkOrigin(req))return json({error:'Origem inválida'},403);
+@@ -37,5 +37,5 @@
+-if(url.pathname.startsWith('/api/calendar/'))return calendarRequest(req,env,{authenticated:auth,sessionHash:cookieValue(req)?await sha(cookieValue(req)):'',sameOrigin});
++if(url.pathname.startsWith('/api/calendar/'))return calendarRequest(req,env,{authenticated:auth,sessionHash:cookieValue(req)?await sha(cookieValue(req)):'',sameOrigin:checkOrigin});
+ const auth=await authenticated(req,db);
+-if(url.pathname==='/api/logout'&&req.method==='POST'){if(!sameOrigin(req))return json({error:'Origem inválida'},403);await db.prepare('DELETE FROM panel_sessions WHERE token_hash = ?').bind(await sha(cookieValue(req))).run();return redirect('/',COOKIE+'=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0');}
++if(url.pathname==='/api/logout'&&req.method==='POST'){if(!checkOrigin(req))return json({error:'Origem inválida'},403);await db.prepare('DELETE FROM panel_sessions WHERE token_hash = ?').bind(await sha(cookieValue(req))).run();return redirect('/',COOKIE+'=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0');}
+-if(url.pathname==='/api/catalog')return catalogRequest(req,env,{authenticated:auth,sameOrigin});
+-  if(url.pathname==='/api/daily')return dailyRequest(req,env,{sameOrigin});
++if(url.pathname==='/api/catalog')return catalogRequest(req,env,{authenticated:auth,sameOrigin:checkOrigin});
++  if(url.pathname==='/api/daily')return dailyRequest(req,env,{sameOrigin:checkOrigin});
+@@ -44,2 +44,2 @@
+ if(req.method!=='PUT')return json({error:'Método inválido'},405);
+-if(!sameOrigin(req))return json({error:'Origem inválida'},403);
++if(!checkOrigin(req))return json({error:'Origem inválida'},403);
+
+--- a/scripts/preview.mjs
++++ b/scripts/preview.mjs
+@@ -7,1 +7,1 @@
+-const sqlite=new DatabaseSync(':memory:');for(const file of ['drizzle/0000_panel_cloud.sql','drizzle/0001_google_calendar.sql','drizzle/0002_catalog.sql'])sqlite.exec(readFileSync(file,'utf8'));
++const sqlite=new DatabaseSync(':memory:');for(const file of ['drizzle/0000_panel_cloud.sql','drizzle/0001_google_calendar.sql','drizzle/0002_catalog.sql','drizzle/0003_daily.sql'])sqlite.exec(readFileSync(file,'utf8'));
+
+--- a/scripts/test-netlify-routing.mjs
++++ b/scripts/test-netlify-routing.mjs
+@@ -13,3 +13,3 @@
+-  const build=context=>execFileSync(process.execPath,[join(root,'scripts/build-netlify.mjs')],{
+-    cwd:root,encoding:'utf8',env:{...process.env,CONTEXT:context}
++  const build=(context,extraEnv={})=>execFileSync(process.execPath,[join(root,'scripts/build-netlify.mjs')],{
++    cwd:root,encoding:'utf8',env:{...process.env,CONTEXT:context,...extraEnv}
+   });
+@@ -26,3 +26,22 @@
+   assert.match(previewHeaders,/Cache-Control: no-store/);
+   assert.match(previewHeaders,/Content-Security-Policy: default-src 'none'/);
+   assert.equal(existsSync(join(output,'aline')),false);
++
++  build('deploy-preview',{STAGING_WORKER_URL:'https://painel-ferdynan-staging.exemplo.workers.dev'});
++  const staging=readFileSync(join(output,'index.html'),'utf8');
++  const stagingRoutes=readFileSync(join(output,'_redirects'),'utf8');
++  const stagingHeaders=readFileSync(join(output,'_headers'),'utf8');
++  assert.match(staging,/Senha de acesso/);
++  assert.match(stagingRoutes,/painel-ferdynan-staging\.exemplo\.workers\.dev\/:splat 200!/);
++  assert.doesNotMatch(stagingRoutes,/goldenwhale131|painel-ferdynan-omni/);
++  assert.match(stagingHeaders,/Cache-Control: no-store/);
++  assert.match(stagingHeaders,/noindex/);
++  assert.equal(existsSync(join(output,'aline','index.html')),true);
++
++  // Guard: a staging variable pointing at the production Worker must still fail closed.
++  build('deploy-preview',{STAGING_WORKER_URL:'https://painel-ferdynan-omni-231026.goldenwhale131.chatgpt.site'});
++  const guard=readFileSync(join(output,'index.html'),'utf8');
++  const guardRoutes=readFileSync(join(output,'_redirects'),'utf8');
++  assert.match(guard,/Homologação indisponível/);
++  assert.match(guardRoutes,/\/\* \/index\.html 503!/);
++  assert.doesNotMatch(guardRoutes,/goldenwhale131|painel-ferdynan-omni/);
+@@ -38,1 +38,1 @@
+-  console.log('Netlify routing verified: preview fails closed; production proxy and public Aline route are generated only for production.');
++  console.log('Netlify routing verified: preview fails closed without staging, proxies to staging when configured, never to production; production proxy and public Aline route are generated only for production.');
