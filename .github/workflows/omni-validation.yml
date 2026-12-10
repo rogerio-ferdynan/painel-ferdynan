@@ -30,8 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      OMNI_TOOLS: ${{ runner.temp }}/omni-tools
-      OMNI_WRANGLER: ${{ runner.temp }}/omni-tools/node_modules/.bin/wrangler
+      OMNI_TOOLS: .omni-tools
     steps:
       - uses: actions/checkout@v6
         with:
