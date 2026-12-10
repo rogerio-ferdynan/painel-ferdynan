@@ -25,7 +25,7 @@ assert.ok(!validDailySnapshot({ ...snap(), mail: { ...snap().mail, inbox: -1 } }
 assert.ok(!validDailySnapshot({ ...snap(), manual: { instagram: '', notes: ['ok', 'x'.repeat(501)] } }));
 assert.ok(!validDailySnapshot({ ...snap(), finance: { ...snap().finance, overdue: [{ label: 'x', amountCents: 1, due: 'ontem' }] } }));
 assert.ok(validDailySnapshot(emptyDailySnapshot('2026-12-09')));
-assert.equal(money(206591), 'R$ 2.065,91');
+assert.equal(money(206591), 'R$\u00A02.065,91');
 
 // topFive: one queue only, max 5, no duplicates, manual notes first.
 const now = Date.parse('2026-12-09T10:00:00-03:00');
