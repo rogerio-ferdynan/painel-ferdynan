@@ -17,12 +17,23 @@ export function validPayload(p){return plain(p)&&plain(p.state)&&plain(p.state.s
 async function readState(db){const row=await db.prepare('SELECT payload, revision, updated_at FROM panel_state WHERE id = ?').bind(KEY).first();return row?{payload:JSON.parse(row.payload),revision:row.revision,updatedAt:row.updated_at}:{payload:null,revision:0,updatedAt:null};}
 export function loginPage(error=''){return `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Entrar · Painel Ferdynan</title><style>body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#0d1015;color:#edf0f3;font:16px system-ui}main{width:min(360px,calc(100% - 64px));padding:32px;background:#151b23;border:1px solid #303844;border-radius:16px}small{color:#d8b477;letter-spacing:.14em}h1{font-size:25px;margin:20px 0 8px}p{color:#a2adbd;font-size:14px;line-height:1.6}label{display:block;margin-top:24px;font-size:13px}input,button{box-sizing:border-box;width:100%;padding:14px;margin:9px 0;border:1px solid #485260;border-radius:8px;font:inherit}input{background:#0d1015;color:white}button{background:#d8b477;color:#15110b;font-weight:650;cursor:pointer}.error{color:#ffb9b9}input:focus{outline:2px solid #d8b477}</style><main><small>OMNI / LEGACY</small><h1>Seu painel, protegido.</h1><p>Entre para acessar tarefas, valores e seus dados salvos na nuvem.</p>${error?'<p role="alert" class="error">'+error+'</p>':''}<form action="/api/login" method="post"><label for="password">Senha de acesso</label><input type="password" inputmode="numeric" id="password" name="password" autocomplete="current-password" required autofocus maxlength="128"><button type="submit">Entrar no painel</button></form></main></html>`;}
 function html(content,status=200){return new Response(content,{status,headers:{...headers,'Content-Type':'text/html; charset=utf-8'}});}
-function sameOrigin(req){const origin=req.headers.get('Origin');return origin===new URL(req.url).origin||origin==='https://painel.rogerioferdynan.com'||origin==='https://painel-ferdynan.netlify.app';}
+// Staging origins are allowed ONLY when the Worker itself opts in with
+// ALLOW_NETLIFY_PREVIEWS=true (set only on the staging Worker) or lists
+// them in STAGING_ORIGINS. Production sets neither, so its behaviour is
+// unchanged. Preview hosts are deploy-preview-<n>--painel-ferdynan.netlify.app.
+// In staging mode the two production origins are NEVER accepted, even if
+// listed in STAGING_ORIGINS, and Google Calendar is fully disabled (see the
+// /api/calendar/* block in fetch): staging must never redirect to production.
+const PROD_ORIGINS=['https://painel.rogerioferdynan.com','https://painel-ferdynan.netlify.app'];
+const PREVIEW_ORIGIN_RE=/^https:\/\/deploy-preview-\d+--painel-ferdynan\.netlify\.app$/;
+function isStaging(env){return !!(env&&(env.ALLOW_NETLIFY_PREVIEWS==='true'||(env.STAGING_ORIGINS||'').trim()));}
+function sameOrigin(req,env){const origin=req.headers.get('Origin')||'';if(origin===new URL(req.url).origin)return true;if(isStaging(env)){if(PROD_ORIGINS.includes(origin))return false;if(PREVIEW_ORIGIN_RE.test(origin))return true;if(env.STAGING_ORIGINS)return env.STAGING_ORIGINS.split(',').map(s=>s.trim()).filter(o=>!PROD_ORIGINS.includes(o)).includes(origin);return false;}if(PROD_ORIGINS.includes(origin))return true;if(env&&env.ALLOW_NETLIFY_PREVIEWS==='true'&&PREVIEW_ORIGIN_RE.test(origin))return true;if(env&&env.STAGING_ORIGINS)return env.STAGING_ORIGINS.split(',').map(s=>s.trim()).includes(origin);return false;}
 export default {async fetch(req,env){try{
 const url=new URL(req.url),db=env.DB;
+const checkOrigin=r=>sameOrigin(r,env);
 if(!db||!env.PANEL_PASSWORD_HASH||!env.PANEL_PASSWORD_SALT)return html('<h1>Painel em configuração</h1><p>Tente novamente em instantes.</p>',503);
 if(req.method==='POST'&&url.pathname==='/api/login'){
-if(!sameOrigin(req))return json({error:'Origem inválida'},403);
+if(!checkOrigin(req))return json({error:'Origem inválida'},403);
 if(Number(req.headers.get('Content-Length')||0)>2048)return json({error:'Solicitação grande demais'},413);
 const attemptKey=await sha(req.headers.get('CF-Connecting-IP')||'unknown');const now=Date.now();
 const attempt=await db.prepare('SELECT failures, reset_at FROM panel_login_attempts WHERE attempt_key = ?').bind(attemptKey).first();
@@ -33,16 +44,20 @@ if(!match){await db.prepare('INSERT INTO panel_login_attempts (attempt_key,failu
 const token=hex(crypto.getRandomValues(new Uint8Array(32)));await db.batch([db.prepare('INSERT INTO panel_sessions (token_hash,expires_at) VALUES (?,?)').bind(await sha(token),now+43200000),db.prepare('DELETE FROM panel_login_attempts WHERE attempt_key = ?').bind(attemptKey),db.prepare('DELETE FROM panel_sessions WHERE expires_at <= ?').bind(now)]);
 return redirect('/',COOKIE+'='+token+'; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200');
 }
+// Staging has no Google Calendar: block every /api/calendar/* route here,
+// before any auth, OAuth or redirect logic, so staging can never redirect
+// to the production domain (calendar.mjs hard-codes the production callback).
+if(isStaging(env)&&url.pathname.startsWith('/api/calendar/'))return json({error:'Google Agenda desativado no ambiente de homologação.'},503);
 const auth=await authenticated(req,db);
-if(url.pathname.startsWith('/api/calendar/'))return calendarRequest(req,env,{authenticated:auth,sessionHash:cookieValue(req)?await sha(cookieValue(req)):'',sameOrigin});
+if(url.pathname.startsWith('/api/calendar/'))return calendarRequest(req,env,{authenticated:auth,sessionHash:cookieValue(req)?await sha(cookieValue(req)):'',sameOrigin:checkOrigin});
 if(!auth){if(url.pathname.startsWith('/api/'))return json({error:'Entre novamente para continuar.'},401);return html(loginPage());}
-if(url.pathname==='/api/logout'&&req.method==='POST'){if(!sameOrigin(req))return json({error:'Origem inválida'},403);await db.prepare('DELETE FROM panel_sessions WHERE token_hash = ?').bind(await sha(cookieValue(req))).run();return redirect('/',COOKIE+'=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0');}
-if(url.pathname==='/api/catalog')return catalogRequest(req,env,{authenticated:auth,sameOrigin});
-  if(url.pathname==='/api/daily')return dailyRequest(req,env,{sameOrigin});
+if(url.pathname==='/api/logout'&&req.method==='POST'){if(!checkOrigin(req))return json({error:'Origem inválida'},403);await db.prepare('DELETE FROM panel_sessions WHERE token_hash = ?').bind(await sha(cookieValue(req))).run();return redirect('/',COOKIE+'=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0');}
+if(url.pathname==='/api/catalog')return catalogRequest(req,env,{authenticated:auth,sameOrigin:checkOrigin});
+  if(url.pathname==='/api/daily')return dailyRequest(req,env,{sameOrigin:checkOrigin});
 if(url.pathname==='/api/state'){
 if(req.method==='GET')return json(await readState(db));
 if(req.method!=='PUT')return json({error:'Método inválido'},405);
-if(!sameOrigin(req))return json({error:'Origem inválida'},403);
+if(!checkOrigin(req))return json({error:'Origem inválida'},403);
 const body=await req.text();if(body.length>524288)return json({error:'Backup excede 512 KB'},413);let data;try{data=JSON.parse(body)}catch{return json({error:'JSON inválido'},400)};
 if(!plain(data)||!Number.isSafeInteger(data.revision)||data.revision<0||!validPayload(data.payload))return json({error:'Dados inválidos'},400);
 const time=new Date().toISOString(),payload=JSON.stringify(data.payload);let result;
