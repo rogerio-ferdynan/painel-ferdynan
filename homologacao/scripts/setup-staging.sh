@@ -3,7 +3,9 @@
 # NÃO roda sozinho: cada etapa pede confirmação e mostra o que vai fazer.
 # Pré-requisitos: Node.js 24+, wrangler instalado e logado
 # (wrangler login), branch omni/governance-foundation com staging.patch
-# aplicado, e wrangler.staging.jsonc na raiz do repo.
+# aplicado. Os arquivos de homologação ficam em homologacao/ na branch;
+# o passo 0 abaixo os copia para a raiz (wrangler.staging.jsonc e
+# scripts/), porque o wrangler e os scripts esperam os caminhos da raiz.
 # Nenhum segredo é escrito em arquivo: senhas/hashes são colados na hora.
 set -euo pipefail
 
@@ -14,7 +16,12 @@ pause() { read -r -p "$1 [Enter para continuar, Ctrl+C para parar] " _; }
 
 echo "== OMNI LEGACY — setup do ambiente de homologação =="
 echo "Nada aqui toca produção. O D1 e o Worker criados têm '-staging' no nome."
-pause "1) Confirmar que você está na raiz do repo, branch omni/governance-foundation, com o patch aplicado"
+echo "--- 0) Copiar os artefatos de homologacao/ para a raiz ---"
+mkdir -p scripts
+cp homologacao/wrangler.staging.jsonc ./wrangler.staging.jsonc
+cp homologacao/scripts/gen-staging-password.mjs homologacao/scripts/seed-staging.mjs ./scripts/
+cp homologacao/scripts/setup-staging.sh ./scripts/setup-staging.sh 2>/dev/null || true
+pause "Confira que wrangler.staging.jsonc e scripts/ estão na raiz do repo"
 
 echo "--- 2) Criar o D1 de staging ---"
 wrangler d1 create "$DB"
