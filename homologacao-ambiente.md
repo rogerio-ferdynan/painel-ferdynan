@@ -28,16 +28,18 @@ PR nº 2, HEAD `1be4055` (clone de leitura em `~/workspace/omni-legacy/painel-cl
     `_redirects` com `/* /index.html 503!`, `_headers` com `no-store`,
     `noindex, nofollow` e CSP `default-src 'none'`, e apaga `/aline`.
     Nenhum asset do painel, nenhum login, nenhum segredo vai para o preview.
-- `worker/index.mjs` **não distingue produção de homologação.** Quem alcançar o
-  Worker diretamente (pelo endereço `...chatgpt.site`) recebe o painel real; a
-  segurança depende só de `PANEL_PASSWORD_HASH` / `PANEL_PASSWORD_SALT` e do
-  binding D1 `DB`. Conclusão: homologação exige **outro Worker + outro D1**,
-  não basta outra URL da Netlify.
-- `sameOrigin()` no Worker aceita hoje só a origem da própria URL, mais
-  `https://painel.rogerioferdynan.com` e `https://painel-ferdynan.netlify.app`.
-  A origem de um deploy preview (`deploy-preview-2--painel-ferdynan.netlify.app`)
-  **seria rejeitada com 403** em login e chamadas de API — o Worker de
-  homologação precisa aceitar a origem da prévia (ver §3.3).
+- `worker/index.mjs` **distingue produção de homologação** desde o patch
+  v3 (aplicado ao código da branch). A função `isStaging(env)` é verdadeira
+  quando `ALLOW_NETLIFY_PREVIEWS === 'true'` ou `STAGING_ORIGINS` está
+  definido. Em staging, as duas origens de produção são **rejeitadas
+  explicitamente antes de qualquer outra regra**, mesmo que apareçam em
+  `STAGING_ORIGINS`; só passam a origem do próprio Worker, as prévias
+  `deploy-preview-<n>--painel-ferdynan.netlify.app` e origens de staging
+  listadas. Em produção o comportamento não mudou.
+- `sameOrigin()` no Worker: em produção aceita a origem da própria URL,
+  `https://painel.rogerioferdynan.com` e `https://painel-ferdynan.netlify.app`;
+  em staging segue a regra acima. A origem de um deploy preview é aceita
+  **somente** no Worker de staging (ver §3.3).
 
 ### 1.2 Como o Worker de produção é publicado hoje
 
@@ -75,10 +77,10 @@ que já usa Wrangler local com `--local` e dados fictícios).
 sessão (`PANEL_SESSION`) e aceita `--url` — funciona contra homologação sem
 mudança de código.
 
-**Lacuna encontrada:** `scripts/preview.mjs` (prévia local isolada, SQLite em
-memória, senha `preview-only`) carrega só `0000`–`0002` — **falta o
-`0003_daily.sql`**, então `/api/daily` falha na prévia local. O patch em
-`homologacao/staging.patch` corrige isso.
+**Lacuna encontrada e corrigida:** `scripts/preview.mjs` (prévia local isolada, SQLite em
+memória, senha `preview-only`) carregava só `0000`–`0002` — **faltava o
+`0003_daily.sql`**, então `/api/daily` falhava na prévia local. O código da
+branch já inclui a correção (patch v3 aplicado).
 
 ### 1.4 CI atual
 
@@ -86,7 +88,11 @@ memória, senha `preview-only`) carrega só `0000`–`0002` — **falta o
 `build-cloud.mjs`, todos os `test-*.mjs` (inclui `test-daily.mjs`,
 `test-netlify-routing.mjs`) e `build-netlify.mjs`. Job
 `isolated-recovery-and-browser`: instala `wrangler@4.168.0` + Playwright e
-roda `test-d1-recovery.mjs` e `test-dashboard-browser.mjs`. Nenhum job toca
+roda `test-d1-recovery.mjs` e `test-dashboard-browser.mjs`. Job
+`staging-patch-validation`: comprova com `git apply --check --reverse`
+que o patch v3 está incorporado ao código da branch e roda a suíte
+completa, incluindo `test-staging-isolation.mjs` e
+`test-setup-staging.mjs`. Nenhum job toca
 produção nem precisa de credencial.
 
 ### 1.5 O que foi verificado que NÃO existe neste ambiente
@@ -140,9 +146,11 @@ produção nem precisa de credencial.
    real, nenhum CPF, nenhum e-mail real, nenhum token.
 5. **Sessões independentes:** o cookie `__Host-ferdynan_session` é por host;
    a sessão da prévia vive só no D1 de staging e expira em 12 h como em produção.
-6. **Google Agenda desligado em staging:** sem `GCAL_TOKEN_KEY`, as rotas de
-   calendário devolvem 503 "Proteção da integração ainda não configurada" —
-   que é o comportamento correto. A agenda própria (sem Google) funciona
+6. **Google Agenda bloqueado em staging por desenho:** toda rota
+   `/api/calendar/*` devolve 503 explícito **antes** de qualquer
+   autenticação, OAuth ou redirecionamento — o código nunca alcança
+   `worker/calendar.mjs` em staging, e isso independe de segredos
+   configurados ou não. A agenda própria (sem Google) funciona
    normalmente para testes.
 
 ## 3. O que precisa ser criado (e onde)
@@ -168,44 +176,58 @@ nunca a conta `contato@rogerioferdynan.com`.
 
 | # | O quê | Onde | Observação |
 |---|---|---|---|
-| 1 | Variável `STAGING_WORKER_URL` | Site settings → Environment variables → Add a variable | Valor: a URL `https://...workers.dev` do Worker de staging. **Scope: Deploy Previews** (marcar só esse escopo; se houver opção de branch deploy, pode incluir). **Nunca** escopo Production |
+| 1 | Variável `STAGING_WORKER_URL` | Site settings → Environment variables → Add a variable | Valor: a URL `https://...workers.dev` do Worker de staging, **só após o passo 4a** (URL exata fixada no código + CI verde). **Scope: Deploy Previews** (marcar só esse escopo; se houver opção de branch deploy, pode incluir). **Nunca** escopo Production |
 | 2 | Conferir branch de produção | Site settings → Build & deploy → Production branch | Deve ser `main`; `CONTEXT` não pode estar sobrescrito nas variáveis do site (o fail-closed derrubaria a produção com 503 se estivesse) |
 
 Nada mais muda na Netlify: o mesmo build (`node scripts/build-netlify.mjs`)
 passa a gerar, em preview, o proxy para o Worker de staging quando a variável
 existe — e continua bloqueando quando ela não existe.
 
-### 3.3 Código — patch `homologacao/staging.patch` (preparado, não aplicado)
+### 3.3 Código — patch `homologacao/staging.patch` (aplicado ao código da branch)
 
-Aplicar na branch `omni/governance-foundation` (PR nº 2), revisar e só então
-fazer deploy. O patch faz 4 mudanças:
+O patch v3 **já está aplicado ao código da branch** `omni/governance-foundation`
+(PR nº 2) — não aplicar de novo. O job `staging-patch-validation` comprova
+isso a cada run. O patch faz 4 mudanças:
 
 1. **`scripts/build-netlify.mjs`** — novo ramo `staging`:
    - Condição: `CONTEXT` é `deploy-preview` ou `branch-deploy` **e**
      `STAGING_WORKER_URL` está definida **e não é a URL de produção**.
+   - A allowlist aceita hoje qualquer subdomínio de um único rótulo após
+     `painel-ferdynan-staging.`; a URL exata do Worker autorizado será
+     fixada no código no passo 4a, após o deploy, com CI verde antes de
+     configurar a variável na Netlify.
    - Gera `index.html` (login real), `_redirects` com as mesmas regras de
      produção mas apontando para o Worker de staging, publica `/aline`, e
      gera `_headers` com `no-store` + `noindex, nofollow` (prévia não é indexada).
    - Sem a variável, ou com a URL de produção nela, cai no bloqueio atual (503).
    - Produção: zero mudança.
-2. **`worker/index.mjs` — `sameOrigin()`**: aceita também a origem da prévia
-   da Netlify **somente quando** `env.ALLOW_NETLIFY_PREVIEWS === 'true'`
-   (padrão `deploy-preview-<n>--painel-ferdynan.netlify.app`) e origens
-   listadas em `env.STAGING_ORIGINS` (lista separada por vírgula, opcional).
-   Sem a flag, o comportamento é idêntico ao atual — produção não é afetada.
+2. **`worker/index.mjs` — `sameOrigin()` separada por ambiente**
+   (patch v3, já no código da branch): em staging, as origens de produção
+   (`https://painel.rogerioferdynan.com` e `https://painel-ferdynan.netlify.app`)
+   são rejeitadas explicitamente antes de qualquer outra regra — mesmo que
+   apareçam em `env.STAGING_ORIGINS`. Só passam a origem do próprio Worker,
+   as prévias `deploy-preview-<n>--painel-ferdynan.netlify.app` (somente
+   quando `env.ALLOW_NETLIFY_PREVIEWS === 'true'`) e origens de staging
+   listadas em `env.STAGING_ORIGINS`. Em produção o comportamento é
+   idêntico ao anterior — nada muda.
+   **Google Agenda em staging:** toda rota `/api/calendar/*` devolve 503
+   explícito antes de autenticação, OAuth ou redirecionamento; o código
+   nunca alcança `worker/calendar.mjs`. Não basta ausência de segredos.
 3. **`scripts/preview.mjs`**: inclui `drizzle/0003_daily.sql` (corrige a lacuna
    do §1.3; prévia local passa a ter `panel_daily_snapshots`).
 4. **`scripts/test-netlify-routing.mjs`**: novos casos — preview com
    `STAGING_WORKER_URL` definida gera proxy para staging e página de login;
    preview sem a variável continua 503; preview com a URL de produção na
-   variável continua 503 (trava anti-confusão). A CI existente já roda esse
-   teste (`omni-validation.yml`, job `validate`); nenhum job novo é necessário.
+   variável continua 503 (trava anti-confusão). A CI roda esse teste no
+   job `validate` e no job novo `staging-patch-validation`, que ainda
+   comprova com `git apply --check --reverse` que o patch v3 está
+   incorporado ao código da branch.
 
 ### 3.4 Arquivos novos preparados em `~/workspace/omni-legacy/homologacao/`
 
 | Arquivo | Para quê |
 |---|---|
-| `staging.patch` | Diff unificado das 4 mudanças do §3.3, pronto para revisão e `git apply` (ver `homologacao/README.md`) |
+| `staging.patch` | Registro auditado das mudanças de staging do §3.3 (build Netlify com allowlist estrita, `sameOrigin` separada por ambiente + bloqueio de Agenda, prévia local, testes). **Já aplicado ao código da branch** — não aplicar de novo. O job `staging-patch-validation` comprova com `git apply --check --reverse` que o conteúdo está incorporado |
 | `wrangler.staging.jsonc` | Config do Worker de staging: `name`, `main: dist/server/index.js`, `compatibility_date`, binding D1 `DB` → `painel-ferdynan-staging-db` (com placeholder de `database_id`), `vars: ALLOW_NETLIFY_PREVIEWS: "true"`. **Não vai para o repo público com o ID real?** Vai — `database_id` não é segredo, mas só preencher depois de criar o D1. Os segredos nunca entram aqui |
 | `scripts/seed-staging.mjs` | Gera `seed-staging.sql` com dados 100% fictícios (estado do painel + 1 snapshot diário válido). Roda com Node 24, sem rede, sem credencial |
 | `scripts/gen-staging-password.mjs` | Lê a senha de staging do stdin (oculto), gera `salt` + `hash` PBKDF2 (100 000 iterações, SHA-256, 32 bytes — mesmo formato do Worker) e imprime os dois valores para colar como segredos. Não grava nada em disco |
@@ -231,13 +253,16 @@ fazer deploy. O patch faz 4 mudanças:
 > (`wrangler login` — abre o navegador para autorizar a conta Cloudflare do
 > Rogério), e acesso ao site na Netlify. Nada disso existe neste ambiente.
 
-1. **Aplicar e revisar o patch** na branch `omni/governance-foundation`:
-   `git apply ~/workspace/omni-legacy/homologacao/staging.patch`
-   (a partir da raiz do repo), revisar com `git diff`, rodar a suíte local:
+1. **Conferir que o patch v3 já está incorporado ao código da branch**
+   `omni/governance-foundation`:
+   `git apply --check --reverse --ignore-whitespace homologacao/staging.patch`
+   (a partir da raiz do repo) — deve passar sem erro; é a prova de que o
+   conteúdo do patch está no código. Depois rodar a suíte local:
    `node scripts/build-cloud.mjs && node scripts/test-cloud.mjs &&
    node scripts/test-daily.mjs && node scripts/test-netlify-routing.mjs &&
    node scripts/build-netlify.mjs`.
-   O `test-netlify-routing.mjs` atualizado já cobre os casos de staging.
+   O `test-netlify-routing.mjs` já cobre os casos de staging. **Não aplicar
+   o patch de novo** — ele já está no código.
 2. **Criar o D1 de staging:** `wrangler d1 create painel-ferdynan-staging-db`
    e copiar o `database_id` para `wrangler.staging.jsonc`
    (copiar o arquivo para a raiz do repo como `wrangler.staging.jsonc`).
@@ -249,6 +274,13 @@ fazer deploy. O patch faz 4 mudanças:
    `node scripts/build-cloud.mjs` e depois
    `wrangler deploy --config wrangler.staging.jsonc`.
    Anotar a URL `https://painel-ferdynan-staging.<subdomínio>.workers.dev`.
+4a. **Fixar a URL exata do Worker autorizado** (endurecimento): a allowlist
+   de `STAGING_WORKER_URL` em `scripts/build-netlify.mjs` aceita hoje
+   qualquer subdomínio de um único rótulo após `painel-ferdynan-staging.`.
+   Com a URL do passo 4 em mãos, trocar a expressão por uma comparação com
+   o endereço exato, commitar na branch e aguardar a CI verde **antes** de
+   configurar a variável na Netlify (passo 8). Até lá, nenhum valor é
+   aceito como definitivo — a prévia segue bloqueada por desenho.
 5. **Aplicar as migrações no D1 de staging, na ordem:**
    `wrangler d1 migrations apply painel-ferdynan-staging-db --config wrangler.staging.jsonc`
    (ou `d1 execute --file drizzle/0000_panel_cloud.sql` … `0003_daily.sql`).
