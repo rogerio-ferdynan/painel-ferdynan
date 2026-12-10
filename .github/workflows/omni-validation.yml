@@ -46,10 +46,12 @@ jobs:
       - run: node scripts/build-cloud.mjs
       - run: node scripts/test-dashboard-browser.mjs
   staging-patch-validation:
-    # Valida o patch de homologação (homologacao/staging.patch) num checkout
-    # limpo: aplica o patch sobre o head da branch e roda a suíte completa,
-    # incluindo os testes de isolamento de staging. Os jobs acima rodam o
-    # código da branch SEM o patch; só este job prova o código com o patch.
+    # Guarda de incorporação do patch de homologação: o patch v3 JÁ está
+    # aplicado ao código da branch. Este job prova isso com
+    # `git apply --check --reverse` (falha se o conteúdo do patch não
+    # estiver incorporado) e roda a suíte completa, incluindo os testes de
+    # isolamento de staging. Os jobs acima rodam o código da branch; só
+    # este job prova que o patch e o código estão sincronizados.
     # Não roda o teste de navegador (Playwright): ele já é coberto pelo job
     # isolated-recovery-and-browser sobre o código da branch.
     runs-on: ubuntu-latest
@@ -65,7 +67,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: git apply --ignore-whitespace homologacao/staging.patch
+      - run: git apply --check --reverse --ignore-whitespace homologacao/staging.patch
       - run: node scripts/build-cloud.mjs
       - run: node scripts/test-cloud.mjs
       - run: node scripts/test-agenda.mjs
