@@ -22,6 +22,8 @@ jobs:
       - run: node scripts/test-agenda.mjs
       - run: node scripts/test-catalog.mjs
       - run: node scripts/test-tour.mjs
+      - run: node scripts/test-daily.mjs
+      - run: node scripts/test-crm.mjs
       - run: node scripts/build-netlify.mjs
       - run: node scripts/test-netlify-routing.mjs
   isolated-recovery-and-browser:
