@@ -1,7 +1,9 @@
 OMNI LEGACY — patch de homologação (branch omni/governance-foundation, PR nº 2)
 ================================================================================
-Aplicar na raiz do repo:  git apply staging.patch   (depois revisar com git diff)
-Não aplicado neste ambiente; nenhum teste foi executado aqui contra este patch.
+Aplicar na raiz do repo:  git apply --ignore-whitespace staging.patch   (depois revisar com git diff)
+(O --ignore-whitespace é necessário porque o arquivo do patch é LF e o
+worker/index.mjs do repo é CRLF; o conteúdo aplicado preserva o CRLF.)
+Versão corrigida em 10/12/2026 (v2): o patch original tinha contagens de hunk erradas e não aplicava com `git apply --check`. Esta versão foi regenerada a partir das mesmas 4 mudanças, aplica limpo e passou a suíte completa em checkout limpo (build-cloud, test-cloud, test-agenda, test-catalog, test-tour, test-daily, test-crm, test-d1-recovery, build-netlify, test-netlify-routing). Diff mínimo: o worker/index.mjs mantém CRLF.
 Após aplicar, rodar: node scripts/build-cloud.mjs && node scripts/test-cloud.mjs
 && node scripts/test-daily.mjs && node scripts/test-netlify-routing.mjs
 && node scripts/build-netlify.mjs
@@ -20,7 +22,8 @@ Resumo das mudanças:
 
 --- a/scripts/build-netlify.mjs
 +++ b/scripts/build-netlify.mjs
-@@ -3,9 +3,22 @@
+@@ -2,13 +2,27 @@
+ import {loginPage} from '../worker/index.mjs';
  const context=process.env.CONTEXT;
  const production=context==='production';
 +const PROD_WORKER_URL='https://painel-ferdynan-omni-231026.goldenwhale131.chatgpt.site';
@@ -48,68 +51,83 @@ Resumo das mudanças:
  }else{
   // No production proxy, credentials, application assets or login in non-production builds.
   const blocked='<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Homologação bloqueada</title><h1>Homologação indisponível</h1><p>O servidor independente ainda não foi autorizado e verificado. Nenhum dado de produção pode ser acessado por esta prévia.</p></html>';
-@@ -12,10 +12,10 @@
-  rmSync('netlify-public/aline',{recursive:true,force:true});
-  writeFileSync('netlify-public/index.html',blocked);
-  writeFileSync('netlify-public/_redirects','/* /index.html 503!\n');
+@@ -18,4 +32,4 @@
   writeFileSync('netlify-public/_headers','/*\n  Cache-Control: no-store\n  X-Robots-Tag: noindex, nofollow\n  Content-Security-Policy: default-src \'none\'; frame-ancestors \'none\'; form-action \'none\'\n');
  }
  if(production)rmSync('netlify-public/_headers',{force:true});
 -console.log(production?'Production routing generated.':'Non-production build blocked: no upstream.');
 +console.log(production?'Production routing generated.':staging?'Staging routing generated.':'Non-production build blocked: no upstream.');
-
 --- a/worker/index.mjs
 +++ b/worker/index.mjs
-@@ -19,2 +19,3 @@
- const redirect=(url,cookie)=>new Response(null,{status:303,headers:{...headers,Location:url,...(cookie?{'Set-Cookie':cookie}:{})}});
+@@ -17,12 +17,17 @@
+ async function readState(db){const row=await db.prepare('SELECT payload, revision, updated_at FROM panel_state WHERE id = ?').bind(KEY).first();return row?{payload:JSON.parse(row.payload),revision:row.revision,updatedAt:row.updated_at}:{payload:null,revision:0,updatedAt:null};}
+ export function loginPage(error=''){return `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Entrar · Painel Ferdynan</title><style>body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#0d1015;color:#edf0f3;font:16px system-ui}main{width:min(360px,calc(100% - 64px));padding:32px;background:#151b23;border:1px solid #303844;border-radius:16px}small{color:#d8b477;letter-spacing:.14em}h1{font-size:25px;margin:20px 0 8px}p{color:#a2adbd;font-size:14px;line-height:1.6}label{display:block;margin-top:24px;font-size:13px}input,button{box-sizing:border-box;width:100%;padding:14px;margin:9px 0;border:1px solid #485260;border-radius:8px;font:inherit}input{background:#0d1015;color:white}button{background:#d8b477;color:#15110b;font-weight:650;cursor:pointer}.error{color:#ffb9b9}input:focus{outline:2px solid #d8b477}</style><main><small>OMNI / LEGACY</small><h1>Seu painel, protegido.</h1><p>Entre para acessar tarefas, valores e seus dados salvos na nuvem.</p>${error?'<p role="alert" class="error">'+error+'</p>':''}<form action="/api/login" method="post"><label for="password">Senha de acesso</label><input type="password" inputmode="numeric" id="password" name="password" autocomplete="current-password" required autofocus maxlength="128"><button type="submit">Entrar no painel</button></form></main></html>`;}
+ function html(content,status=200){return new Response(content,{status,headers:{...headers,'Content-Type':'text/html; charset=utf-8'}});}
 -function sameOrigin(req){const origin=req.headers.get('Origin');return origin===new URL(req.url).origin||origin==='https://painel.rogerioferdynan.com'||origin==='https://painel-ferdynan.netlify.app';}
 +// Staging origins are allowed ONLY when the Worker itself opts in with
 +// ALLOW_NETLIFY_PREVIEWS=true (set only on the staging Worker) or lists
 +// them in STAGING_ORIGINS. Production sets neither, so its behaviour is
 +// unchanged. Preview hosts are deploy-preview-<n>--painel-ferdynan.netlify.app.
 +function sameOrigin(req,env){const origin=req.headers.get('Origin')||'';if(origin===new URL(req.url).origin||origin==='https://painel.rogerioferdynan.com'||origin==='https://painel-ferdynan.netlify.app')return true;if(env&&env.ALLOW_NETLIFY_PREVIEWS==='true'&&/^https:\/\/deploy-preview-\d+--painel-ferdynan\.netlify\.app$/.test(origin))return true;if(env&&env.STAGING_ORIGINS)return env.STAGING_ORIGINS.split(',').map(s=>s.trim()).includes(origin);return false;}
-@@ -21,2 +21,3 @@
  export default {async fetch(req,env){try{
  const url=new URL(req.url),db=env.DB;
 +const checkOrigin=r=>sameOrigin(r,env);
-@@ -24,2 +24,2 @@
+ if(!db||!env.PANEL_PASSWORD_HASH||!env.PANEL_PASSWORD_SALT)return html('<h1>Painel em configuração</h1><p>Tente novamente em instantes.</p>',503);
  if(req.method==='POST'&&url.pathname==='/api/login'){
 -if(!sameOrigin(req))return json({error:'Origem inválida'},403);
 +if(!checkOrigin(req))return json({error:'Origem inválida'},403);
-@@ -37,5 +37,5 @@
+ if(Number(req.headers.get('Content-Length')||0)>2048)return json({error:'Solicitação grande demais'},413);
+ const attemptKey=await sha(req.headers.get('CF-Connecting-IP')||'unknown');const now=Date.now();
+ const attempt=await db.prepare('SELECT failures, reset_at FROM panel_login_attempts WHERE attempt_key = ?').bind(attemptKey).first();
+@@ -34,15 +39,15 @@
+ return redirect('/',COOKIE+'='+token+'; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200');
+ }
+ const auth=await authenticated(req,db);
 -if(url.pathname.startsWith('/api/calendar/'))return calendarRequest(req,env,{authenticated:auth,sessionHash:cookieValue(req)?await sha(cookieValue(req)):'',sameOrigin});
 +if(url.pathname.startsWith('/api/calendar/'))return calendarRequest(req,env,{authenticated:auth,sessionHash:cookieValue(req)?await sha(cookieValue(req)):'',sameOrigin:checkOrigin});
- const auth=await authenticated(req,db);
+ if(!auth){if(url.pathname.startsWith('/api/'))return json({error:'Entre novamente para continuar.'},401);return html(loginPage());}
 -if(url.pathname==='/api/logout'&&req.method==='POST'){if(!sameOrigin(req))return json({error:'Origem inválida'},403);await db.prepare('DELETE FROM panel_sessions WHERE token_hash = ?').bind(await sha(cookieValue(req))).run();return redirect('/',COOKIE+'=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0');}
-+if(url.pathname==='/api/logout'&&req.method==='POST'){if(!checkOrigin(req))return json({error:'Origem inválida'},403);await db.prepare('DELETE FROM panel_sessions WHERE token_hash = ?').bind(await sha(cookieValue(req))).run();return redirect('/',COOKIE+'=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0');}
 -if(url.pathname==='/api/catalog')return catalogRequest(req,env,{authenticated:auth,sameOrigin});
 -  if(url.pathname==='/api/daily')return dailyRequest(req,env,{sameOrigin});
++if(url.pathname==='/api/logout'&&req.method==='POST'){if(!checkOrigin(req))return json({error:'Origem inválida'},403);await db.prepare('DELETE FROM panel_sessions WHERE token_hash = ?').bind(await sha(cookieValue(req))).run();return redirect('/',COOKIE+'=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0');}
 +if(url.pathname==='/api/catalog')return catalogRequest(req,env,{authenticated:auth,sameOrigin:checkOrigin});
 +  if(url.pathname==='/api/daily')return dailyRequest(req,env,{sameOrigin:checkOrigin});
-@@ -44,2 +44,2 @@
+ if(url.pathname==='/api/state'){
+ if(req.method==='GET')return json(await readState(db));
  if(req.method!=='PUT')return json({error:'Método inválido'},405);
 -if(!sameOrigin(req))return json({error:'Origem inválida'},403);
 +if(!checkOrigin(req))return json({error:'Origem inválida'},403);
-
+ const body=await req.text();if(body.length>524288)return json({error:'Backup excede 512 KB'},413);let data;try{data=JSON.parse(body)}catch{return json({error:'JSON inválido'},400)};
+ if(!plain(data)||!Number.isSafeInteger(data.revision)||data.revision<0||!validPayload(data.payload))return json({error:'Dados inválidos'},400);
+ const time=new Date().toISOString(),payload=JSON.stringify(data.payload);let result;
 --- a/scripts/preview.mjs
 +++ b/scripts/preview.mjs
-@@ -7,1 +7,1 @@
+@@ -4,7 +4,7 @@
+ import {pbkdf2Sync} from 'node:crypto';
+ import {createServer} from 'node:http';
+ const {default:worker}=await import('data:text/javascript;base64,'+Buffer.from(readFileSync('dist/server/index.js','utf8')).toString('base64'));
 -const sqlite=new DatabaseSync(':memory:');for(const file of ['drizzle/0000_panel_cloud.sql','drizzle/0001_google_calendar.sql','drizzle/0002_catalog.sql'])sqlite.exec(readFileSync(file,'utf8'));
 +const sqlite=new DatabaseSync(':memory:');for(const file of ['drizzle/0000_panel_cloud.sql','drizzle/0001_google_calendar.sql','drizzle/0002_catalog.sql','drizzle/0003_daily.sql'])sqlite.exec(readFileSync(file,'utf8'));
-
+ const DB={prepare(sql){let args=[];return {bind(...values){args=values;return this},async first(){return sqlite.prepare(sql).get(...args)||null},async all(){return {results:sqlite.prepare(sql).all(...args)}},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}}}}},async batch(items){sqlite.exec('BEGIN');try{const out=[];for(const stmt of items)out.push(await stmt.run());sqlite.exec('COMMIT');return out}catch(e){sqlite.exec('ROLLBACK');throw e}}};
+ const env={DB,PANEL_PASSWORD_SALT:'preview-only',PANEL_PASSWORD_HASH:pbkdf2Sync('preview-only','preview-only',100000,32,'sha256').toString('hex')};
+ const server=createServer(async(req,res)=>{try{const chunks=[];for await(const chunk of req)chunks.push(chunk);const body=Buffer.concat(chunks);const response=await worker.fetch(new Request('http://localhost:4317'+req.url,{method:req.method,headers:req.headers,...(body.length?{body}: {})}),env);res.writeHead(response.status,Object.fromEntries(response.headers));res.end(Buffer.from(await response.arrayBuffer()));}catch(e){res.writeHead(500);res.end('Preview error');console.error(e.message);}});
 --- a/scripts/test-netlify-routing.mjs
 +++ b/scripts/test-netlify-routing.mjs
-@@ -13,3 +13,3 @@
+@@ -10,8 +10,8 @@
+   mkdirSync(join(root,'scripts'));
+   cpSync('scripts/build-netlify.mjs',join(root,'scripts/build-netlify.mjs'));
+ 
 -  const build=context=>execFileSync(process.execPath,[join(root,'scripts/build-netlify.mjs')],{
 -    cwd:root,encoding:'utf8',env:{...process.env,CONTEXT:context}
 +  const build=(context,extraEnv={})=>execFileSync(process.execPath,[join(root,'scripts/build-netlify.mjs')],{
 +    cwd:root,encoding:'utf8',env:{...process.env,CONTEXT:context,...extraEnv}
    });
-@@ -26,3 +26,22 @@
-   assert.match(previewHeaders,/Cache-Control: no-store/);
+   const output=join(root,'netlify-public');
+ 
+@@ -27,6 +27,25 @@
    assert.match(previewHeaders,/Content-Security-Policy: default-src 'none'/);
    assert.equal(existsSync(join(output,'aline')),false);
-+
+ 
 +  build('deploy-preview',{STAGING_WORKER_URL:'https://painel-ferdynan-staging.exemplo.workers.dev'});
 +  const staging=readFileSync(join(output,'index.html'),'utf8');
 +  const stagingRoutes=readFileSync(join(output,'_redirects'),'utf8');
@@ -128,6 +146,16 @@ Resumo das mudanças:
 +  assert.match(guard,/Homologação indisponível/);
 +  assert.match(guardRoutes,/\/\* \/index\.html 503!/);
 +  assert.doesNotMatch(guardRoutes,/goldenwhale131|painel-ferdynan-omni/);
-@@ -38,1 +38,1 @@
++
+   build('production');
+   const production=readFileSync(join(output,'index.html'),'utf8');
+   const productionRoutes=readFileSync(join(output,'_redirects'),'utf8');
+@@ -35,7 +54,7 @@
+   assert.equal(existsSync(join(output,'aline','index.html')),true);
+   assert.equal(existsSync(join(output,'_headers')),false);
+ 
 -  console.log('Netlify routing verified: preview fails closed; production proxy and public Aline route are generated only for production.');
 +  console.log('Netlify routing verified: preview fails closed without staging, proxies to staging when configured, never to production; production proxy and public Aline route are generated only for production.');
+ } finally {
+   rmSync(root,{recursive:true,force:true});
+ }
