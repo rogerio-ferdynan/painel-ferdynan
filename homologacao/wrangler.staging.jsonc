@@ -1,0 +1,24 @@
+{
+  // Worker de HOMOLOGAÇÃO do OMNI LEGACY — nunca usar para produção.
+  // Copiar para a raiz do repositório como wrangler.staging.jsonc e preencher
+  // database_id após criar o D1 (wrangler d1 create painel-ferdynan-staging-db).
+  // Segredos (PANEL_PASSWORD_HASH, PANEL_PASSWORD_SALT) NÃO entram aqui:
+  // definir com `wrangler secret put ... --config wrangler.staging.jsonc`
+  // ou no Dashboard do Worker de staging. GCAL_TOKEN_KEY não é definido
+  // em staging (Google Agenda fica desligado por desenho).
+  "$schema": "https://developers.cloudflare.com/schemas/wrangler.jsonschema.json",
+  "name": "painel-ferdynan-staging",
+  "main": "dist/server/index.js",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "painel-ferdynan-staging-db",
+      "database_id": "COLOCAR_DATABASE_ID_AQUI"
+    }
+  ],
+  "vars": {
+    "ALLOW_NETLIFY_PREVIEWS": "true"
+  }
+}
